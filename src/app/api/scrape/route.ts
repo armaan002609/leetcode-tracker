@@ -196,7 +196,7 @@ export async function POST(req: Request) {
             global_rank: null,
             badges: null,
           },
-          rawSubmissions: [],
+          rawSubmissions: [] as Array<{ id: string; title: string; titleSlug: string; timestamp: string }>,
         };
       }
     });
@@ -208,7 +208,7 @@ export async function POST(req: Request) {
         if (sub.titleSlug) allSlugs.add(sub.titleSlug);
       }
     }
-    const diffMap = allSlugs.size > 0
+    const diffMap: Record<string, string> = allSlugs.size > 0
       ? await resolveQuestionDifficulties(Array.from(allSlugs))
       : {};
 

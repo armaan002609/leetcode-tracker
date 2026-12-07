@@ -161,14 +161,19 @@ export default function DashboardView({ isDemo = false }: { isDemo?: boolean }) 
         const idx = nextChunkIdx++;
         if (idx >= chunks.length) break;
         const chunk = chunks[idx];
-        const chunkSet = new Set(chunk);
+        const chunkSet = new Set<string>(chunk);
+
+        const chunkController = new AbortController();
+        const onParentAbort = () => chunkController.abort();
+        controller.signal.addEventListener('abort', onParentAbort, { once: true });
+        const chunkTimeoutId = setTimeout(() => chunkController.abort(), 65000);
 
         try {
           const res = await fetch('/api/scrape', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ rollNumbers: chunk }),
-            signal: controller.signal,
+            signal: chunkController.signal,
           });
 
           if (res.ok) {
@@ -176,8 +181,13 @@ export default function DashboardView({ isDemo = false }: { isDemo?: boolean }) 
             const updatedList: any[] = Array.isArray(data.updatedStudents) ? data.updatedStudents : [];
 
             if (updatedList.length > 0) {
-              const updatedMap = new Map(updatedList.map((u) => [u.rollNumber, u]));
-              updatedList.forEach((u) => completedRolls.add(u.rollNumber));
+              const updatedMap = new Map<string, any>();
+              for (const u of updatedList) {
+                if (u?.rollNumber) updatedMap.set(String(u.rollNumber), u);
+              }
+              updatedList.forEach((u) => {
+                if (u?.rollNumber) completedRolls.add(String(u.rollNumber));
+              });
 
               setRows((prev) =>
                 prev.map((r) => {
@@ -203,19 +213,35 @@ export default function DashboardView({ isDemo = false }: { isDemo?: boolean }) 
             );
           }
         } catch (e: any) {
-          if (e?.name === 'AbortError') break;
-          console.error(e);
-          setRows((prev) =>
-            prev.map((r) => {
-              if (!chunkSet.has(r.rollNumber)) return r;
-              const oldStatus = prevStatusMap.get(r.rollNumber);
-              return {
-                ...r,
-                status: oldStatus && oldStatus !== 'pending' ? oldStatus : 'unknown_error',
-              };
-            })
-          );
+          if (e?.name === 'AbortError') {
+            if (controller.signal.aborted) break;
+            // Per-chunk timeout aborted (not user stop) -> mark chunk rows non-pending and continue remaining chunks
+            setRows((prev) =>
+              prev.map((r) => {
+                if (!chunkSet.has(r.rollNumber)) return r;
+                const oldStatus = prevStatusMap.get(r.rollNumber);
+                return {
+                  ...r,
+                  status: oldStatus && oldStatus !== 'pending' ? oldStatus : 'timeout',
+                };
+              })
+            );
+          } else {
+            console.error(e);
+            setRows((prev) =>
+              prev.map((r) => {
+                if (!chunkSet.has(r.rollNumber)) return r;
+                const oldStatus = prevStatusMap.get(r.rollNumber);
+                return {
+                  ...r,
+                  status: oldStatus && oldStatus !== 'pending' ? oldStatus : 'unknown_error',
+                };
+              })
+            );
+          }
         } finally {
+          clearTimeout(chunkTimeoutId);
+          controller.signal.removeEventListener('abort', onParentAbort);
           setActiveScrapeRolls((prev) => {
             const next = new Set(prev);
             chunk.forEach((rn) => next.delete(rn));
@@ -1544,7 +1570,7 @@ export default function DashboardView({ isDemo = false }: { isDemo?: boolean }) 
                       cursor: isDemo ? 'not-allowed' : 'pointer', opacity: isDemo ? 0.4 : 1
                     }}
                   >
-                    <RefreshCw size={16} className={isScraping ? 'animate-spin' : ''} />
+                    <RefreshCw size={16} className={activeScrapeRolls.has(selectedStudent.rollNumber) ? 'animate-spin' : ''} />
                   </button>
                   <button 
                     onClick={() => setSelectedStudentId(null)}
