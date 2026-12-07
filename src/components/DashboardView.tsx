@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState, useMemo } from "react";
+import { useEffect, useState, useMemo, useRef } from "react";
 import { generateCsv, downloadCsv } from "@/lib/export/generateCsv";
 import { 
   CheckCircle2, Clock, Lock, HelpCircle, 
@@ -30,6 +30,12 @@ export default function DashboardView({ isDemo = false }: { isDemo?: boolean }) 
   const [rows, setRows] = useState<any[]>([]);
   const [isReady, setIsReady] = useState(false);
   const [isScraping, setIsScraping] = useState(false);
+  const [scrapeProgress, setScrapeProgress] = useState<{ completed: number; total: number } | null>(null);
+  const [activeScrapeRolls, setActiveScrapeRolls] = useState<Set<string>>(new Set());
+
+  const isScrapingRef = useRef(false);
+  const hasAutoScrapedRef = useRef(false);
+  const abortControllerRef = useRef<AbortController | null>(null);
   
   const [searchTerm, setSearchTerm] = useState("");
   const { data: session, status } = useSession();
@@ -109,50 +115,159 @@ export default function DashboardView({ isDemo = false }: { isDemo?: boolean }) 
     }
   }, [status, userRole, isAdmin, isDemo]);
 
-  const scrapeQueue = async (rollNumbersToScrape: string[]) => {
-    if (isDemo) return;
-    if (rollNumbersToScrape.length === 0) return;
-    setIsScraping(true);
-
-    // Optimistic UI update to mark as pending
-    setRows(prev => prev.map(r => rollNumbersToScrape.includes(r.rollNumber) ? { ...r, status: 'pending' } : r));
-
-    const CHUNK_SIZE = 10;
-    
-    for (let i = 0; i < rollNumbersToScrape.length; i += CHUNK_SIZE) {
-      const chunk = rollNumbersToScrape.slice(i, i + CHUNK_SIZE);
-      
-      try {
-        const res = await fetch('/api/scrape', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ rollNumbers: chunk })
-        });
-        
-        if (res.ok) {
-          // Re-fetch all data to get updated stats for this chunk
-          await fetchStudents();
-        } else {
-          console.error("Chunk failed");
-        }
-      } catch (e) {
-        console.error(e);
-      }
+  const stopScraping = () => {
+    if (abortControllerRef.current) {
+      abortControllerRef.current.abort();
     }
-    
-    setIsScraping(false);
   };
 
-  // Auto-start scraping for any pending rows on load
-  useEffect(() => {
-    if (isDemo) return;
-    if (isReady && !isScraping) {
-      const pendingRolls = rows.filter(r => r.status === 'pending').map(r => r.rollNumber);
-      if (pendingRolls.length > 0) {
-        scrapeQueue(pendingRolls);
+  const scrapeQueue = async (rollNumbersToScrape: string[]) => {
+    if (isDemo || isScrapingRef.current) return;
+    const uniqueRolls = Array.from(new Set(rollNumbersToScrape.filter(Boolean)));
+    if (uniqueRolls.length === 0) return;
+
+    isScrapingRef.current = true;
+    setIsScraping(true);
+    setScrapeProgress({ completed: 0, total: uniqueRolls.length });
+
+    const controller = new AbortController();
+    abortControllerRef.current = controller;
+
+    const targetSet = new Set(uniqueRolls);
+    const prevStatusMap = new Map<string, string>();
+    rows.forEach((r) => {
+      if (targetSet.has(r.rollNumber)) {
+        prevStatusMap.set(r.rollNumber, r.status);
       }
+    });
+
+    setActiveScrapeRolls(new Set(uniqueRolls));
+    // Optimistic UI update to mark queued rows as pending
+    setRows((prev) => prev.map((r) => (targetSet.has(r.rollNumber) ? { ...r, status: 'pending' } : r)));
+
+    const CHUNK_SIZE = 15;
+    const chunks: string[][] = [];
+    for (let i = 0; i < uniqueRolls.length; i += CHUNK_SIZE) {
+      chunks.push(uniqueRolls.slice(i, i + CHUNK_SIZE));
     }
-  }, [isReady, rows, isScraping, isDemo]);
+
+    const completedRolls = new Set<string>();
+    let processedChunksCount = 0;
+    let nextChunkIdx = 0;
+    const WORKER_CONCURRENCY = Math.min(2, chunks.length);
+
+    const runChunkWorker = async () => {
+      while (!controller.signal.aborted) {
+        const idx = nextChunkIdx++;
+        if (idx >= chunks.length) break;
+        const chunk = chunks[idx];
+        const chunkSet = new Set(chunk);
+
+        try {
+          const res = await fetch('/api/scrape', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ rollNumbers: chunk }),
+            signal: controller.signal,
+          });
+
+          if (res.ok) {
+            const data = await res.json();
+            const updatedList: any[] = Array.isArray(data.updatedStudents) ? data.updatedStudents : [];
+
+            if (updatedList.length > 0) {
+              const updatedMap = new Map(updatedList.map((u) => [u.rollNumber, u]));
+              updatedList.forEach((u) => completedRolls.add(u.rollNumber));
+
+              setRows((prev) =>
+                prev.map((r) => {
+                  const updated = updatedMap.get(r.rollNumber);
+                  return updated ? { ...r, ...updated } : r;
+                })
+              );
+            } else {
+              chunk.forEach((rn) => completedRolls.add(rn));
+              await fetchStudents();
+            }
+          } else {
+            console.error('Chunk failed with status:', res.status);
+            setRows((prev) =>
+              prev.map((r) => {
+                if (!chunkSet.has(r.rollNumber)) return r;
+                const oldStatus = prevStatusMap.get(r.rollNumber);
+                return {
+                  ...r,
+                  status: oldStatus && oldStatus !== 'pending' ? oldStatus : 'unknown_error',
+                };
+              })
+            );
+          }
+        } catch (e: any) {
+          if (e?.name === 'AbortError') break;
+          console.error(e);
+          setRows((prev) =>
+            prev.map((r) => {
+              if (!chunkSet.has(r.rollNumber)) return r;
+              const oldStatus = prevStatusMap.get(r.rollNumber);
+              return {
+                ...r,
+                status: oldStatus && oldStatus !== 'pending' ? oldStatus : 'unknown_error',
+              };
+            })
+          );
+        } finally {
+          setActiveScrapeRolls((prev) => {
+            const next = new Set(prev);
+            chunk.forEach((rn) => next.delete(rn));
+            return next;
+          });
+          if (!controller.signal.aborted) {
+            processedChunksCount += chunk.length;
+            setScrapeProgress({
+              completed: Math.min(processedChunksCount, uniqueRolls.length),
+              total: uniqueRolls.length,
+            });
+          }
+        }
+      }
+    };
+
+    try {
+      await Promise.all(Array.from({ length: WORKER_CONCURRENCY }, () => runChunkWorker()));
+    } finally {
+      // Prevent any skipped or aborted rows from staying orphaned in 'pending' state
+      setRows((prev) =>
+        prev.map((r) => {
+          if (!targetSet.has(r.rollNumber) || completedRolls.has(r.rollNumber)) return r;
+          if (r.status === 'pending') {
+            const oldStatus = prevStatusMap.get(r.rollNumber);
+            return {
+              ...r,
+              status: oldStatus && oldStatus !== 'pending' ? oldStatus : 'unknown_error',
+            };
+          }
+          return r;
+        })
+      );
+
+      setActiveScrapeRolls(new Set());
+      abortControllerRef.current = null;
+      isScrapingRef.current = false;
+      setIsScraping(false);
+      setScrapeProgress(null);
+    }
+  };
+
+  // Auto-start scraping for genuinely pending rows ONCE on initial load
+  useEffect(() => {
+    if (isDemo || !isReady || isScraping || hasAutoScrapedRef.current) return;
+    if (status !== "authenticated") return;
+    hasAutoScrapedRef.current = true;
+    const pendingRolls = rows.filter(r => r.status === 'pending').map(r => r.rollNumber);
+    if (pendingRolls.length > 0) {
+      scrapeQueue(pendingRolls);
+    }
+  }, [isReady, status, rows, isScraping, isDemo]);
 
   const handleExport = () => {
     if (isDemo) return;
@@ -682,8 +797,25 @@ export default function DashboardView({ isDemo = false }: { isDemo?: boolean }) 
               style={isDemo ? { opacity: 0.5, cursor: 'not-allowed' } : {}}
             >
               <RefreshCw size={16} className={isScraping ? 'animate-spin' : ''} />
-              <span>{isScraping ? 'Scraping...' : 'Refresh All'}</span>
+              <span>
+                {isScraping
+                  ? scrapeProgress
+                    ? `Scraping (${scrapeProgress.completed}/${scrapeProgress.total})...`
+                    : 'Scraping...'
+                  : 'Refresh All'}
+              </span>
             </button>
+            {isScraping && (
+              <button
+                onClick={stopScraping}
+                className="btn btn-outline hero-action-btn"
+                title="Stop active scraping"
+                style={{ borderColor: 'rgba(239, 68, 68, 0.4)', color: 'var(--danger)' }}
+              >
+                <X size={16} />
+                <span>Stop</span>
+              </button>
+            )}
             <Link href={isDemo ? "/demo/analytics" : "/analytics"} className="btn btn-primary hero-action-btn">
               <Activity size={16} />
               <span>Deep Analytics</span>
@@ -828,8 +960,24 @@ export default function DashboardView({ isDemo = false }: { isDemo?: boolean }) 
                 style={isDemo ? { opacity: 0.5, cursor: 'not-allowed' } : {}}
               >
                 <RefreshCw size={15} className={isScraping ? 'animate-spin' : ''} /> 
-                <span>Refresh All</span>
+                <span>
+                  {isScraping
+                    ? scrapeProgress
+                      ? `Scraping (${scrapeProgress.completed}/${scrapeProgress.total})...`
+                      : 'Scraping...'
+                    : 'Refresh All'}
+                </span>
               </button>
+              {isScraping && (
+                <button
+                  onClick={stopScraping}
+                  className="btn btn-outline"
+                  title="Stop active scraping"
+                  style={{ borderColor: 'rgba(239, 68, 68, 0.4)', color: 'var(--danger)' }}
+                >
+                  <X size={15} /> <span>Stop</span>
+                </button>
+              )}
 
               {isAdmin && (
                 <div style={{ position: 'relative' }}>
@@ -1275,7 +1423,7 @@ export default function DashboardView({ isDemo = false }: { isDemo?: boolean }) 
                             title={isDemo ? "Scraping disabled in demo mode" : "Refresh Scrape"}
                             style={{ opacity: (isDemo || isScraping) ? 0.35 : 1, cursor: isDemo ? 'not-allowed' : 'pointer' }}
                           >
-                            <RefreshCw size={14} className={isScraping ? 'animate-spin' : ''} />
+                            <RefreshCw size={14} className={activeScrapeRolls.has(row.rollNumber) ? 'animate-spin' : ''} />
                           </button>
                         </div>
                       </td>

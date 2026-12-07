@@ -214,6 +214,21 @@ export async function scrapeProfile(url: string, controller?: AbortController): 
   }
 }
 const difficultyCache: Map<string, string> = new Map();
+let submissionIndexEnsured = false;
+
+async function ensureSubmissionTitleSlugIndex() {
+  if (submissionIndexEnsured) return;
+  submissionIndexEnsured = true;
+  try {
+    const { prisma } = await import('@/lib/prisma');
+    await prisma.$executeRawUnsafe(`
+      CREATE INDEX IF NOT EXISTS "Submission_titleSlug_idx"
+      ON "Submission"("titleSlug");
+    `);
+  } catch {
+    // Non-fatal if DB index creation is skipped
+  }
+}
 
 export async function resolveQuestionDifficulties(titleSlugs: string[]): Promise<Record<string, string>> {
   if (!titleSlugs || titleSlugs.length === 0) return {};
@@ -235,6 +250,7 @@ export async function resolveQuestionDifficulties(titleSlugs: string[]): Promise
 
   // 2. Check Database for known difficulties for these slugs
   try {
+    await ensureSubmissionTitleSlugIndex();
     const { prisma } = await import('@/lib/prisma');
     const existing = await prisma.submission.findMany({
       where: {
@@ -256,7 +272,9 @@ export async function resolveQuestionDifficulties(titleSlugs: string[]): Promise
   }
 
   // 3. For any slugs still missing, fetch from LeetCode GraphQL in batches
-  const stillMissing = missingSlugs.filter(slug => !difficultyCache.has(slug));
+  const stillMissing = missingSlugs.filter(
+    slug => !difficultyCache.has(slug) && /^[a-z0-9-]+$/i.test(slug)
+  );
   if (stillMissing.length > 0) {
     const BATCH_SIZE = 25;
     for (let i = 0; i < stillMissing.length; i += BATCH_SIZE) {
@@ -303,7 +321,11 @@ export async function resolveQuestionDifficulties(titleSlugs: string[]): Promise
   return result;
 }
 
-export async function fetchRecentAcSubmissions(username: string, limit: number = 50) {
+export async function fetchRecentAcSubmissionsRaw(
+  username: string,
+  limit: number = 50,
+  controller?: AbortController
+): Promise<Array<{ id: string; title: string; titleSlug: string; timestamp: string }>> {
   try {
     const response = await fetch(LEETCODE_GRAPHQL_URL, {
       method: 'POST',
@@ -315,33 +337,36 @@ export async function fetchRecentAcSubmissions(username: string, limit: number =
         query: RECENT_SUBMISSIONS_QUERY,
         variables: { username, limit }
       }),
+      signal: controller?.signal,
       cache: 'no-store'
     });
 
     if (!response.ok) return [];
 
     const data = await response.json();
-    
+
     if (data.errors && data.errors.length > 0) {
-      // Permission error or other error, safely fallback to no submissions
       return [];
     }
-    
-    const submissions = data?.data?.recentAcSubmissionList || [];
-    
-    // Attach difficulty
-    if (submissions.length > 0) {
-      const slugs = submissions.map((s: any) => s.titleSlug);
-      const diffMap = await resolveQuestionDifficulties(slugs);
-      return submissions.map((s: any) => ({
-        ...s,
-        difficulty: diffMap[s.titleSlug] || 'Unknown'
-      }));
-    }
-    
-    return submissions;
+
+    return data?.data?.recentAcSubmissionList || [];
   } catch (error) {
     console.error('Error fetching recent submissions for', username, error);
     return [];
   }
+}
+
+export async function fetchRecentAcSubmissions(username: string, limit: number = 50) {
+  const submissions = await fetchRecentAcSubmissionsRaw(username, limit);
+
+  if (submissions.length > 0) {
+    const slugs = submissions.map((s: any) => s.titleSlug);
+    const diffMap = await resolveQuestionDifficulties(slugs);
+    return submissions.map((s: any) => ({
+      ...s,
+      difficulty: diffMap[s.titleSlug] || 'Unknown'
+    }));
+  }
+
+  return submissions;
 }

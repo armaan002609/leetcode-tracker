@@ -92,6 +92,7 @@ model Submission {
 
   // Prevent storing duplicate submissions for the same student
   @@unique([studentId, titleSlug, timestamp])
+  @@index([titleSlug])
 }
 
 model StudentCredential {
