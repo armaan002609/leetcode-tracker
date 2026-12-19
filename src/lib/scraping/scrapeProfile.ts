@@ -81,6 +81,60 @@ function getSolvesToday(submissionCalendarJson: string): number {
   }
 }
 
+function getSolvesTodayFromSubmissions(
+  submissions: Array<{ timestamp: string }>
+): number {
+  const now = new Date();
+  const startOfToday = Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate()) / 1000;
+  const endOfToday = startOfToday + 86400;
+
+  let count = 0;
+  for (const sub of submissions) {
+    const ts = parseInt(sub.timestamp, 10);
+    if (Number.isFinite(ts) && ts >= startOfToday && ts < endOfToday) {
+      count++;
+    }
+  }
+  return count;
+}
+
+async function fetchRecentAcSubmissionsStatus(
+  username: string,
+  limit: number = 50,
+  controller?: AbortController
+): Promise<{ ok: boolean; submissions: Array<{ id: string; title: string; titleSlug: string; timestamp: string }> }> {
+  try {
+    const response = await fetch(LEETCODE_GRAPHQL_URL, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
+      },
+      body: JSON.stringify({
+        query: RECENT_SUBMISSIONS_QUERY,
+        variables: { username, limit }
+      }),
+      signal: controller?.signal,
+      cache: 'no-store'
+    });
+
+    if (!response.ok) return { ok: false, submissions: [] };
+
+    const data = await response.json();
+    if (data.errors && data.errors.length > 0 && !data?.data?.recentAcSubmissionList) {
+      return { ok: false, submissions: [] };
+    }
+
+    if (!Array.isArray(data?.data?.recentAcSubmissionList)) {
+      return { ok: false, submissions: [] };
+    }
+
+    return { ok: true, submissions: data.data.recentAcSubmissionList };
+  } catch {
+    return { ok: false, submissions: [] };
+  }
+}
+
 export async function scrapeProfile(url: string, controller?: AbortController): Promise<ScrapeResult> {
   const username = extractUsername(url);
   
@@ -210,17 +264,27 @@ export async function scrapeProfile(url: string, controller?: AbortController): 
       easy_solved !== null &&
       medium_solved !== null &&
       hard_solved !== null;
+
+    // If userCalendar was permission-blocked by LeetCode, fall back to recent AC submissions for Today's solves
+    if (solved_today === null && hasCompleteSolveStats) {
+      const recentCheck = await fetchRecentAcSubmissionsStatus(username, 50, controller);
+      if (recentCheck.ok) {
+        solved_today = getSolvesTodayFromSubmissions(recentCheck.submissions);
+      }
+    }
+
     const hasAnyStats =
       hasCompleteSolveStats ||
       total_solved !== null ||
       solved_today !== null ||
       global_rank !== null;
 
-    // Missing optional profile.ranking should not mark full problem stats as partial
+    // When all problem-solve counts (Total, Easy, Medium, Hard) are fetched cleanly,
+    // hidden optional profile fields (ranking or private userCalendar) should not mark the student Partial.
     let status: ScrapeStatus = 'success';
     if (!hasAnyStats) {
       status = 'private_profile';
-    } else if (!hasCompleteSolveStats || solved_today === null) {
+    } else if (!hasCompleteSolveStats) {
       status = 'partial_success';
     }
 
@@ -346,34 +410,8 @@ export async function fetchRecentAcSubmissionsRaw(
   limit: number = 50,
   controller?: AbortController
 ): Promise<Array<{ id: string; title: string; titleSlug: string; timestamp: string }>> {
-  try {
-    const response = await fetch(LEETCODE_GRAPHQL_URL, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
-      },
-      body: JSON.stringify({
-        query: RECENT_SUBMISSIONS_QUERY,
-        variables: { username, limit }
-      }),
-      signal: controller?.signal,
-      cache: 'no-store'
-    });
-
-    if (!response.ok) return [];
-
-    const data = await response.json();
-
-    if (data.errors && data.errors.length > 0) {
-      return [];
-    }
-
-    return data?.data?.recentAcSubmissionList || [];
-  } catch (error) {
-    console.error('Error fetching recent submissions for', username, error);
-    return [];
-  }
+  const { submissions } = await fetchRecentAcSubmissionsStatus(username, limit, controller);
+  return submissions;
 }
 
 export async function fetchRecentAcSubmissions(username: string, limit: number = 50) {
