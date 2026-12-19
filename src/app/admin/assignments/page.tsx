@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useMemo } from "react";
 import {
   ArrowLeft,
   Plus,
@@ -22,7 +22,8 @@ import {
   GraduationCap,
 } from "lucide-react";
 import Link from "next/link";
-import { STANDARD_SEMESTERS, normalizeSemester, isSameSemester, compareSemestersAsc } from "@/lib/semester";
+import SemesterTabStrip, { SemesterTabOption } from "@/components/SemesterTabStrip";
+import { STANDARD_SEMESTERS, buildSemesterRangeTabs, formatSemesterTabLabel, isSameSemester, compareSemestersAsc } from "@/lib/semester";
 import { useSession } from "next-auth/react";
 import { useRouter } from "next/navigation";
 
@@ -378,6 +379,33 @@ export default function AssignmentsPage() {
     }
   };
 
+  const adminSemesterTabs = useMemo<SemesterTabOption[]>(() => {
+    const existingSems = assignments.flatMap((a: any) => [
+      ...(a.targetSemester ? [a.targetSemester] : []),
+      ...(Array.isArray(a.semesters) ? a.semesters : []),
+    ]);
+    const range = buildSemesterRangeTabs(null, existingSems, 8);
+    const tabs: SemesterTabOption[] = [
+      {
+        value: "all",
+        label: "ALL",
+        count: assignments.length > 0 ? assignments.length : undefined,
+      },
+      ...range.map((sem) => {
+        const count = assignments.filter((a: any) => {
+          const matchesTarget = a.targetSemester && isSameSemester(a.targetSemester, sem);
+          const matchesStudents = Array.isArray(a.semesters) && a.semesters.some((s: string) => isSameSemester(s, sem));
+          return Boolean(matchesTarget || matchesStudents);
+        }).length;
+        return {
+          value: sem,
+          count: count > 0 ? count : undefined,
+        };
+      }),
+    ];
+    return tabs;
+  }, [assignments]);
+
   const filteredAssignments = assignments.filter(a => {
     if (searchQuery) {
       const q = searchQuery.toLowerCase();
@@ -573,9 +601,26 @@ export default function AssignmentsPage() {
 
               {/* Assignments List */}
               <div className="dashboard-card" style={{ margin: 0 }}>
+                <div style={{ padding: '18px 20px 16px 20px', borderBottom: '1px solid var(--surface-border)' }}>
+                  <SemesterTabStrip
+                    title="Semester Assignments"
+                    subtitle={
+                      assignmentSemesterFilter === 'all'
+                        ? `Showing all semesters (${assignments.length})`
+                        : `Filtered to ${formatSemesterTabLabel(assignmentSemesterFilter)}`
+                    }
+                    tabs={adminSemesterTabs}
+                    activeValue={assignmentSemesterFilter}
+                    onSelect={(val) => setAssignmentSemesterFilter(val)}
+                  />
+                </div>
                 <div className="card-header" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '12px' }}>
                   <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
-                    <h3 className="card-title" style={{ margin: 0 }}>All Assignments ({assignments.length})</h3>
+                    <span style={{ fontSize: '0.92rem', fontWeight: 700, color: 'var(--foreground)' }}>
+                      {assignmentSemesterFilter === 'all'
+                        ? `All Assignments (${filteredAssignments.length})`
+                        : `${formatSemesterTabLabel(assignmentSemesterFilter)} Assignments (${filteredAssignments.length})`}
+                    </span>
                     <div style={{ position: 'relative' }}>
                       <Search size={14} style={{ position: 'absolute', left: 10, top: '50%', transform: 'translateY(-50%)', color: 'var(--muted)' }} />
                       <input
@@ -604,30 +649,6 @@ export default function AssignmentsPage() {
                       {availableBranches.map(b => (
                         <option key={b} value={b}>{b}</option>
                       ))}
-                    </select>
-                    <select
-                      value={assignmentSemesterFilter}
-                      onChange={e => setAssignmentSemesterFilter(e.target.value)}
-                      style={{ padding: '6px 10px', borderRadius: '6px', border: '1px solid var(--surface-border)', fontSize: '0.82rem', background: 'white', color: 'var(--foreground)', cursor: 'pointer' }}
-                    >
-                      <option value="all">All Semesters</option>
-                      {Array.from(
-                        new Set<string>(
-                          [
-                            ...STANDARD_SEMESTERS,
-                            ...assignments.flatMap((a: any) => [
-                              ...(a.targetSemester ? [normalizeSemester(a.targetSemester) || a.targetSemester] : []),
-                              ...(Array.isArray(a.semesters) ? a.semesters.map((s: string) => normalizeSemester(s) || s) : []),
-                            ]),
-                          ].filter(Boolean)
-                        )
-                      )
-                        .sort(compareSemestersAsc)
-                        .map((sem) => (
-                          <option key={sem} value={sem}>
-                            Sem {sem}
-                          </option>
-                        ))}
                     </select>
                   </div>
                   <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>

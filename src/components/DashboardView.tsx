@@ -13,7 +13,8 @@ import Link from "next/link";
 import { useSession, signOut } from "next-auth/react";
 import { useRouter } from "next/navigation";
 import DashboardCharts from "@/components/DashboardCharts";
-import { compareSemestersDesc, isSameSemester, normalizeSemester } from "@/lib/semester";
+import SemesterTabStrip, { SemesterTabOption } from "@/components/SemesterTabStrip";
+import { buildSemesterRangeTabs, compareSemestersDesc, formatSemesterTabLabel, isSameSemester, normalizeSemester } from "@/lib/semester";
 
 const StatusIcon = ({ status }: { status: string }) => {
   switch (status) {
@@ -539,6 +540,31 @@ export default function DashboardView({ isDemo = false }: { isDemo?: boolean }) 
     }
     return Array.from(semSet).sort(compareSemestersDesc);
   }, [assignedQuestions, modalStudentCurrentSem]);
+
+  const modalSemesterTabs = useMemo<SemesterTabOption[]>(() => {
+    const range = buildSemesterRangeTabs(modalStudentCurrentSem, modalAvailableSemesters, 1);
+    const tabs: SemesterTabOption[] = range.map((sem) => {
+      const isCurr = Boolean(modalStudentCurrentSem && isSameSemester(sem, modalStudentCurrentSem));
+      const count = assignedQuestions.filter((qa: any) => {
+        const qaSem = normalizeSemester(qa.semester || qa.assignment?.targetSemester);
+        if (!qaSem) return isCurr;
+        return isSameSemester(qaSem, sem);
+      }).length;
+      return {
+        value: sem,
+        isCurrent: isCurr,
+        count: count > 0 ? count : undefined,
+      };
+    });
+    if (assignedQuestions.length > 0) {
+      tabs.push({
+        value: "all",
+        label: "ALL",
+        count: assignedQuestions.length,
+      });
+    }
+    return tabs;
+  }, [modalStudentCurrentSem, modalAvailableSemesters, assignedQuestions]);
 
   const modalCohortAssignments = useMemo(() => {
     if (modalAssignmentSemester === 'all') return assignedQuestions;
@@ -1713,41 +1739,33 @@ export default function DashboardView({ isDemo = false }: { isDemo?: boolean }) 
                 </div>
 
                 <div className="dashboard-card" style={{ margin: '0 0 24px 0' }}>
+                  <div style={{ padding: '16px 20px 14px 20px', borderBottom: '1px solid var(--surface-border)' }}>
+                    <SemesterTabStrip
+                      compact
+                      title="Assigned Questions"
+                      subtitle={
+                        modalStudentCurrentSem
+                          ? `Current Semester: ${formatSemesterTabLabel(modalStudentCurrentSem)}`
+                          : undefined
+                      }
+                      tabs={modalSemesterTabs}
+                      activeValue={modalAssignmentSemester}
+                      onSelect={(val) => {
+                        setModalAssignmentSemester(val);
+                        setAssignmentStatusFilter('all');
+                      }}
+                    />
+                  </div>
                   <div className="card-header" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '10px' }}>
                     <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
-                      <h3 className="card-title" style={{ margin: 0 }}>Assigned Questions</h3>
+                      <span style={{ fontSize: '0.9rem', fontWeight: 700, color: 'var(--foreground)' }}>
+                        {modalAssignmentSemester === 'all'
+                          ? 'All Semesters'
+                          : formatSemesterTabLabel(modalAssignmentSemester)}
+                      </span>
                       <span style={{ fontSize: '0.78rem', color: 'var(--muted)', background: 'var(--muted-background)', padding: '2px 8px', borderRadius: '12px', fontWeight: 600 }}>
                         {filteredAssignedQuestions.length} of {modalCohortAssignments.length}
                       </span>
-                      {modalAvailableSemesters.length > 0 && (
-                        <select
-                          aria-label="Filter assigned questions by semester"
-                          value={modalAssignmentSemester}
-                          onChange={(e) => {
-                            setModalAssignmentSemester(e.target.value);
-                            setAssignmentStatusFilter('all');
-                          }}
-                          style={{
-                            padding: '3px 8px',
-                            fontSize: '0.76rem',
-                            fontWeight: 600,
-                            borderRadius: '6px',
-                            border: '1px solid var(--surface-border)',
-                            background: 'white',
-                            color: 'var(--foreground)',
-                            cursor: 'pointer',
-                          }}
-                        >
-                          {modalAvailableSemesters.map((sem) => (
-                            <option key={sem} value={sem}>
-                              Sem {sem} {modalStudentCurrentSem && isSameSemester(sem, modalStudentCurrentSem) ? '(Current)' : '(Archived)'}
-                            </option>
-                          ))}
-                          {modalAvailableSemesters.length > 1 && (
-                            <option value="all">All Semesters ({assignedQuestions.length})</option>
-                          )}
-                        </select>
-                      )}
                     </div>
 
                     {/* Filter Segmented Control */}
@@ -1817,7 +1835,7 @@ export default function DashboardView({ isDemo = false }: { isDemo?: boolean }) 
                   ) : modalCohortAssignments.length === 0 ? (
                     <div className="p-8 text-center text-muted">
                       {modalAssignmentSemester !== 'all'
-                        ? `No questions assigned in Sem ${modalAssignmentSemester} yet.`
+                        ? `No questions assigned in ${formatSemesterTabLabel(modalAssignmentSemester)} yet.`
                         : 'No questions assigned to this student.'}
                     </div>
                   ) : filteredAssignedQuestions.length === 0 ? (

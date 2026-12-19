@@ -18,6 +18,8 @@ import { useSession, signOut } from "next-auth/react";
 import { useRouter } from "next/navigation";
 
 import Link from "next/link";
+import SemesterTabStrip, { SemesterTabOption } from "@/components/SemesterTabStrip";
+import { buildSemesterRangeTabs, formatSemesterTabLabel, isSameSemester, normalizeSemester } from "@/lib/semester";
 
 interface StudentAssignmentItem {
   id: string;
@@ -140,12 +142,43 @@ export default function StudentPortalView({ isDemo = false }: { isDemo?: boolean
 
   const currentAssignments = data?.assignments || [];
   const semesterHistory = data?.semesterHistory || [];
+  const currentSemNorm = useMemo(
+    () => normalizeSemester(data?.profile?.semester),
+    [data?.profile?.semester]
+  );
+
+  const portalSemesterTabs = useMemo<SemesterTabOption[]>(() => {
+    const historySemesters = semesterHistory.map((h) => h.semester);
+    const range = buildSemesterRangeTabs(currentSemNorm, historySemesters, 1);
+    return range.map((sem) => {
+      const isCurr = Boolean(currentSemNorm && isSameSemester(sem, currentSemNorm));
+      const histBucket = semesterHistory.find((h) => isSameSemester(h.semester, sem));
+      const count = isCurr ? currentAssignments.length : (histBucket?.total ?? 0);
+      return {
+        value: sem,
+        isCurrent: isCurr,
+        count: count > 0 ? count : undefined,
+      };
+    });
+  }, [currentSemNorm, semesterHistory, currentAssignments.length]);
+
+  const activeSemesterTab = useMemo(() => {
+    if (selectedSemesterView === "current") {
+      return currentSemNorm || "current";
+    }
+    return selectedSemesterView;
+  }, [selectedSemesterView, currentSemNorm]);
+
+  const isViewingCurrentSemester =
+    selectedSemesterView === "current" ||
+    Boolean(currentSemNorm && isSameSemester(activeSemesterTab, currentSemNorm));
+
   const activeArchivedBucket = useMemo(
     () =>
-      selectedSemesterView === "current"
+      isViewingCurrentSemester
         ? null
-        : semesterHistory.find((h) => h.semester === selectedSemesterView) || null,
-    [selectedSemesterView, semesterHistory]
+        : semesterHistory.find((h) => isSameSemester(h.semester, activeSemesterTab)) || null,
+    [isViewingCurrentSemester, activeSemesterTab, semesterHistory]
   );
 
   // KPI cards always track strictly the student's current semester
@@ -158,10 +191,12 @@ export default function StudentPortalView({ isDemo = false }: { isDemo?: boolean
   const completionPct =
     totalCurrentAssigned > 0 ? Math.round((completedCurrentCount / totalCurrentAssigned) * 100) : 0;
 
-  // Displayed table respects selectedSemesterView (current semester by default, or archived past semester)
-  const displayedBucketAssignments = activeArchivedBucket
-    ? activeArchivedBucket.assignments
-    : currentAssignments;
+  // Displayed table respects selectedSemesterView (current semester by default, or clicked semester tab)
+  const displayedBucketAssignments = isViewingCurrentSemester
+    ? currentAssignments
+    : activeArchivedBucket
+      ? activeArchivedBucket.assignments
+      : [];
   const totalDisplayed = displayedBucketAssignments.length;
   const completedDisplayedCount = useMemo(
     () => displayedBucketAssignments.filter((a) => a.status === "completed").length,
@@ -506,6 +541,27 @@ export default function StudentPortalView({ isDemo = false }: { isDemo?: boolean
 
                 {/* Assigned Questions Progress Table */}
                 <div className="dashboard-card" style={{ marginBottom: "24px" }}>
+                  <div style={{ padding: "18px 20px 16px 20px", borderBottom: "1px solid var(--surface-border)" }}>
+                    <SemesterTabStrip
+                      title="Assigned Questions"
+                      subtitle={
+                        currentSemNorm
+                          ? `Current Semester: ${formatSemesterTabLabel(currentSemNorm)}`
+                          : undefined
+                      }
+                      tabs={portalSemesterTabs}
+                      activeValue={activeSemesterTab}
+                      onSelect={(val) => {
+                        if (currentSemNorm && isSameSemester(val, currentSemNorm)) {
+                          setSelectedSemesterView("current");
+                        } else {
+                          setSelectedSemesterView(val);
+                        }
+                        setStatusFilter("all");
+                      }}
+                    />
+                  </div>
+
                   <div
                     className="card-header"
                     style={{
@@ -517,40 +573,24 @@ export default function StudentPortalView({ isDemo = false }: { isDemo?: boolean
                     }}
                   >
                     <div style={{ display: "flex", alignItems: "center", gap: "10px", flexWrap: "wrap" }}>
-                      <h3 className="card-title" style={{ margin: 0 }}>
-                        {activeArchivedBucket
-                          ? `Archived Sem ${activeArchivedBucket.semester} Questions (${totalDisplayed})`
+                      <span style={{ fontSize: "0.92rem", fontWeight: 700, color: "var(--foreground)" }}>
+                        {activeSemesterTab !== "current"
+                          ? `${formatSemesterTabLabel(activeSemesterTab)} Questions (${totalDisplayed})`
                           : `My Assigned Questions (${totalDisplayed})`}
-                      </h3>
-                      {semesterHistory.length > 0 && (
-                        <select
-                          aria-label="Select Semester"
-                          value={selectedSemesterView}
-                          onChange={(e) => {
-                            setSelectedSemesterView(e.target.value);
-                            setStatusFilter("all");
-                          }}
-                          style={{
-                            padding: "4px 10px",
-                            fontSize: "0.78rem",
-                            fontWeight: 600,
-                            borderRadius: "6px",
-                            border: "1px solid var(--surface-border)",
-                            background: selectedSemesterView !== "current" ? "#eff6ff" : "white",
-                            color: selectedSemesterView !== "current" ? "#1d4ed8" : "var(--foreground)",
-                            cursor: "pointer",
-                          }}
-                        >
-                          <option value="current">
-                            {data.profile.semester ? `Sem ${data.profile.semester} (Current)` : "Current Semester"} ({totalCurrentAssigned})
-                          </option>
-                          {semesterHistory.map((h) => (
-                            <option key={h.semester} value={h.semester}>
-                              Sem {h.semester} Archive ({h.completed}/{h.total})
-                            </option>
-                          ))}
-                        </select>
-                      )}
+                      </span>
+                      <span
+                        style={{
+                          fontSize: "0.72rem",
+                          fontWeight: 700,
+                          padding: "2px 8px",
+                          borderRadius: "999px",
+                          background: isViewingCurrentSemester ? "rgba(16, 185, 129, 0.12)" : "#eff6ff",
+                          color: isViewingCurrentSemester ? "#047857" : "#1d4ed8",
+                          border: isViewingCurrentSemester ? "1px solid rgba(16, 185, 129, 0.3)" : "1px solid #bfdbfe",
+                        }}
+                      >
+                        {isViewingCurrentSemester ? "Current" : "Archived"}
+                      </span>
                       <div style={{ display: "inline-flex", background: "#e2e8f0", padding: "2px", borderRadius: "6px", gap: "2px" }}>
                         <button
                           type="button"
@@ -630,7 +670,7 @@ export default function StudentPortalView({ isDemo = false }: { isDemo?: boolean
                     </div>
                   </div>
 
-                  {activeArchivedBucket && (
+                  {!isViewingCurrentSemester && (
                     <div
                       style={{
                         padding: "10px 18px",
@@ -646,19 +686,19 @@ export default function StudentPortalView({ isDemo = false }: { isDemo?: boolean
                       }}
                     >
                       <span>
-                        <strong>Archived Semester (Sem {activeArchivedBucket.semester}):</strong> These questions were assigned in Sem {activeArchivedBucket.semester} and do not count toward your current semester.
+                        <strong>{formatSemesterTabLabel(activeSemesterTab)} Archive:</strong> Questions assigned in this semester remain strictly isolated here and do not count toward your current semester.
                       </span>
                       <button
                         type="button"
                         onClick={() => setSelectedSemesterView("current")}
                         style={{ background: "none", border: "none", color: "#1d4ed8", fontWeight: 600, textDecoration: "underline", cursor: "pointer", fontSize: "0.8rem" }}
                       >
-                        Back to Current Semester
+                        Back to Current{currentSemNorm ? ` (${formatSemesterTabLabel(currentSemNorm)})` : ""}
                       </button>
                     </div>
                   )}
 
-                  {!activeArchivedBucket && pendingDisplayedCount > 0 && (
+                  {isViewingCurrentSemester && pendingDisplayedCount > 0 && (
                     <div
                       style={{
                         padding: "10px 18px",
@@ -675,8 +715,8 @@ export default function StudentPortalView({ isDemo = false }: { isDemo?: boolean
                   {filteredAssignments.length === 0 ? (
                     <div style={{ padding: "32px", textAlign: "center", color: "var(--muted)", fontSize: "0.9rem" }}>
                       {totalDisplayed === 0
-                        ? data.profile.semester
-                          ? `No questions have been assigned in Sem ${data.profile.semester} yet.`
+                        ? activeSemesterTab !== "current"
+                          ? `No questions assigned in ${formatSemesterTabLabel(activeSemesterTab)}.`
                           : "No questions have been assigned to you yet."
                         : "No questions match the selected filter."}
                     </div>

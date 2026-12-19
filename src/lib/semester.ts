@@ -125,3 +125,59 @@ export function compareSemestersDesc(a: string, b: string): number {
 export function compareSemestersAsc(a: string, b: string): number {
   return -compareSemestersDesc(a, b);
 }
+
+/**
+ * Formats a semester identifier for compact ERP-style tabs, e.g. "5th" -> "SEM 5".
+ */
+export function formatSemesterTabLabel(sem: string): string {
+  if (!sem || sem.toLowerCase() === 'all') return 'ALL';
+  const num = extractSemesterNumber(sem);
+  if (num !== null) return `SEM ${num}`;
+  return sem.trim().toUpperCase();
+}
+
+/**
+ * Builds an ascending semester list from 1st up to the highest active/known semester
+ * (e.g. a 6th-sem student gets ["1st", "2nd", "3rd", "4th", "5th", "6th"]).
+ */
+export function buildSemesterRangeTabs(
+  currentSem?: string | null,
+  existingSems: Array<string | null | undefined> = [],
+  minMaxSem = 1
+): string[] {
+  const normCurrent = normalizeSemester(currentSem);
+  const currentNum = extractSemesterNumber(normCurrent);
+  const extraNonNumeric = new Set<string>();
+
+  let maxNum = Math.max(1, minMaxSem);
+  if (currentNum !== null) {
+    maxNum = Math.max(maxNum, currentNum);
+  } else if (normCurrent && normCurrent.toLowerCase() === 'graduated') {
+    maxNum = Math.max(maxNum, 8);
+    extraNonNumeric.add('Graduated');
+  } else if (normCurrent) {
+    extraNonNumeric.add(normCurrent);
+  }
+
+  for (const s of existingSems) {
+    const norm = normalizeSemester(s);
+    if (!norm) continue;
+    const n = extractSemesterNumber(norm);
+    if (n !== null) {
+      maxNum = Math.max(maxNum, Math.min(n, 20));
+    } else {
+      extraNonNumeric.add(norm);
+    }
+  }
+
+  const tabs: string[] = [];
+  for (let i = 1; i <= maxNum; i++) {
+    tabs.push(formatOrdinalSemester(i));
+  }
+  for (const extra of extraNonNumeric) {
+    if (!tabs.some((t) => t.toLowerCase() === extra.toLowerCase())) {
+      tabs.push(extra);
+    }
+  }
+  return tabs;
+}
