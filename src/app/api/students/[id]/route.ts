@@ -2,6 +2,8 @@ import { NextResponse } from 'next/server';
 import { prisma } from '@/lib/prisma';
 import { getServerSession } from 'next-auth';
 import { authOptions } from '@/lib/auth';
+import { normalizeSemester } from '@/lib/semester';
+import { ensureAssignmentSemesterSchema } from '@/lib/semesterDb';
 
 export async function PUT(req: Request, { params }: { params: Promise<{ id: string }> }) {
   try {
@@ -9,6 +11,9 @@ export async function PUT(req: Request, { params }: { params: Promise<{ id: stri
     if (!session || (session.user as any).role !== 'admin') {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
     }
+
+    // Lock existing assignments to their current semester snapshot before changing student.semester
+    await ensureAssignmentSemesterSchema();
 
     const { id } = await params;
     const body = await req.json();
@@ -27,7 +32,9 @@ export async function PUT(req: Request, { params }: { params: Promise<{ id: stri
     if (name !== undefined) updateData.name = name;
     if (rollNumber !== undefined) updateData.rollNumber = rollNumber;
     if (branch !== undefined) updateData.branch = branch;
-    if (semester !== undefined) updateData.semester = semester;
+    if (semester !== undefined) {
+      updateData.semester = normalizeSemester(semester) ?? (semester || null);
+    }
     if (section !== undefined) updateData.section = section;
     if (mentor !== undefined) updateData.mentor = mentor;
     if (url !== undefined) updateData.url = url;
@@ -44,6 +51,14 @@ export async function PUT(req: Request, { params }: { params: Promise<{ id: stri
         }
       }
     });
+
+    // Keep linked StudentCredential semester in sync if changed
+    if (semester !== undefined) {
+      prisma.studentCredential.updateMany({
+        where: { studentId: id },
+        data: { semester: updateData.semester },
+      }).catch(() => {});
+    }
 
     return NextResponse.json(updated);
   } catch (error: any) {

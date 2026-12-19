@@ -19,8 +19,10 @@ import {
   ChevronDown,
   ChevronRight,
   ExternalLink,
+  GraduationCap,
 } from "lucide-react";
 import Link from "next/link";
+import { STANDARD_SEMESTERS, normalizeSemester, isSameSemester, compareSemestersAsc } from "@/lib/semester";
 import { useSession } from "next-auth/react";
 import { useRouter } from "next/navigation";
 
@@ -35,6 +37,7 @@ export default function AssignmentsPage() {
   const [newUrl, setNewUrl] = useState("");
   const [newTitle, setNewTitle] = useState("");
   const [targetBranch, setTargetBranch] = useState("");
+  const [targetSemester, setTargetSemester] = useState("");
   const [targetSection, setTargetSection] = useState("");
   const [isCreating, setIsCreating] = useState(false);
 
@@ -46,6 +49,7 @@ export default function AssignmentsPage() {
   const [editUrl, setEditUrl] = useState("");
   const [editTitle, setEditTitle] = useState("");
   const [editTargetBranch, setEditTargetBranch] = useState("");
+  const [editTargetSemester, setEditTargetSemester] = useState("");
   const [editTargetSection, setEditTargetSection] = useState("");
   const [isUpdating, setIsUpdating] = useState(false);
 
@@ -53,6 +57,7 @@ export default function AssignmentsPage() {
   const [searchQuery, setSearchQuery] = useState("");
   const [completionFilter, setCompletionFilter] = useState<'all' | 'pending' | 'completed'>('all');
   const [assignmentBranchFilter, setAssignmentBranchFilter] = useState("all");
+  const [assignmentSemesterFilter, setAssignmentSemesterFilter] = useState("all");
 
   // Opened question filters (Branch, Semester, Section, Status, Search)
   const [expandedStatusFilter, setExpandedStatusFilter] = useState<'all' | 'pending' | 'completed'>('all');
@@ -147,7 +152,13 @@ export default function AssignmentsPage() {
     try {
       setIsReconciling(true);
       setReconcileMessage("");
-      const res = await fetch("/api/admin/assignments/reconcile", { method: "POST" });
+      const res = await fetch("/api/admin/assignments/reconcile", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          semester: assignmentSemesterFilter !== "all" ? assignmentSemesterFilter : null,
+        }),
+      });
       const data = await res.json();
       if (res.ok) {
         setReconcileMessage(data.message || `Reconciliation complete. Updated ${data.reconciled || 0} assignments.`);
@@ -330,6 +341,7 @@ export default function AssignmentsPage() {
     setEditUrl(`https://leetcode.com/problems/${assignment.titleSlug}/`);
     setEditTitle(assignment.title || "");
     setEditTargetBranch(assignment.targetBranch || "");
+    setEditTargetSemester(assignment.targetSemester || "");
     setEditTargetSection(assignment.targetSection || "");
   };
 
@@ -344,6 +356,7 @@ export default function AssignmentsPage() {
           url: editUrl,
           title: editTitle,
           targetBranch: editTargetBranch,
+          targetSemester: editTargetSemester,
           targetSection: editTargetSection
         })
       });
@@ -378,6 +391,13 @@ export default function AssignmentsPage() {
         return false;
       }
     }
+    if (assignmentSemesterFilter !== 'all') {
+      const matchesTarget = a.targetSemester && isSameSemester(a.targetSemester, assignmentSemesterFilter);
+      const matchesStudents = Array.isArray(a.semesters) && a.semesters.some((s: string) => isSameSemester(s, assignmentSemesterFilter));
+      if (!matchesTarget && !matchesStudents) {
+        return false;
+      }
+    }
     if (completionFilter === 'pending') {
       return a.completedCount < a.totalAssigned;
     }
@@ -398,6 +418,7 @@ export default function AssignmentsPage() {
           url: newUrl,
           title: newTitle,
           targetBranch: targetBranch || null,
+          targetSemester: targetSemester || null,
           targetSection: targetSection || null
         })
       });
@@ -406,6 +427,7 @@ export default function AssignmentsPage() {
         setNewUrl("");
         setNewTitle("");
         setTargetBranch("");
+        setTargetSemester("");
         setTargetSection("");
         fetchAssignments();
         alert("Assignment created successfully");
@@ -442,6 +464,9 @@ export default function AssignmentsPage() {
           <span>Assignments</span>
         </div>
         <div className="topnav-actions" style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
+          <Link href="/admin/data?promote=1" className="btn btn-outline hide-on-mobile" style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', fontSize: '0.85rem', padding: '6px 12px' }}>
+            <GraduationCap size={15} /> Promote Semester
+          </Link>
           <Link href="/admin/emails" className="btn btn-outline hide-on-mobile" style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', fontSize: '0.85rem', padding: '6px 12px' }}>
             <Mail size={15} /> Student Emails
           </Link>
@@ -502,8 +527,8 @@ export default function AssignmentsPage() {
                       style={{ width: '100%', padding: '10px', borderRadius: '8px', border: '1px solid var(--surface-border)' }}
                     />
                   </div>
-                  <div style={{ display: 'flex', gap: '16px' }}>
-                    <div style={{ flex: 1 }}>
+                  <div style={{ display: 'flex', gap: '16px', flexWrap: 'wrap' }}>
+                    <div style={{ flex: 1, minWidth: '140px' }}>
                       <label style={{ display: 'block', marginBottom: '8px', fontSize: '0.85rem', fontWeight: 600 }}>Target Branch (Optional)</label>
                       <select
                         value={targetBranch}
@@ -516,7 +541,20 @@ export default function AssignmentsPage() {
                         ))}
                       </select>
                     </div>
-                    <div style={{ flex: 1 }}>
+                    <div style={{ flex: 1, minWidth: '140px' }}>
+                      <label style={{ display: 'block', marginBottom: '8px', fontSize: '0.85rem', fontWeight: 600 }}>Target Semester (Optional)</label>
+                      <select
+                        value={targetSemester}
+                        onChange={(e) => setTargetSemester(e.target.value)}
+                        style={{ width: '100%', padding: '10px', borderRadius: '8px', border: '1px solid var(--surface-border)', backgroundColor: 'var(--background)' }}
+                      >
+                        <option value="">All Semesters</option>
+                        {STANDARD_SEMESTERS.map(sem => (
+                          <option key={sem} value={sem}>Sem {sem}</option>
+                        ))}
+                      </select>
+                    </div>
+                    <div style={{ flex: 1, minWidth: '140px' }}>
                       <label style={{ display: 'block', marginBottom: '8px', fontSize: '0.85rem', fontWeight: 600 }}>Target Section (Optional)</label>
                       <input
                         type="text"
@@ -567,6 +605,30 @@ export default function AssignmentsPage() {
                         <option key={b} value={b}>{b}</option>
                       ))}
                     </select>
+                    <select
+                      value={assignmentSemesterFilter}
+                      onChange={e => setAssignmentSemesterFilter(e.target.value)}
+                      style={{ padding: '6px 10px', borderRadius: '6px', border: '1px solid var(--surface-border)', fontSize: '0.82rem', background: 'white', color: 'var(--foreground)', cursor: 'pointer' }}
+                    >
+                      <option value="all">All Semesters</option>
+                      {Array.from(
+                        new Set<string>(
+                          [
+                            ...STANDARD_SEMESTERS,
+                            ...assignments.flatMap((a: any) => [
+                              ...(a.targetSemester ? [normalizeSemester(a.targetSemester) || a.targetSemester] : []),
+                              ...(Array.isArray(a.semesters) ? a.semesters.map((s: string) => normalizeSemester(s) || s) : []),
+                            ]),
+                          ].filter(Boolean)
+                        )
+                      )
+                        .sort(compareSemestersAsc)
+                        .map((sem) => (
+                          <option key={sem} value={sem}>
+                            Sem {sem}
+                          </option>
+                        ))}
+                    </select>
                   </div>
                   <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
                     <button
@@ -580,7 +642,11 @@ export default function AssignmentsPage() {
                       <RefreshCw size={14} className={isReconciling ? "animate-spin" : ""} /> {isReconciling ? "Syncing..." : "Sync Statuses"}
                     </button>
                     <a
-                      href="/api/admin/assignments/export-all"
+                      href={
+                        assignmentSemesterFilter !== 'all'
+                          ? `/api/admin/assignments/export-all?semester=${encodeURIComponent(assignmentSemesterFilter)}`
+                          : "/api/admin/assignments/export-all"
+                      }
                       download
                       className="btn btn-outline"
                       style={{ textDecoration: 'none', display: 'flex', alignItems: 'center', gap: '8px', padding: '6px 12px', fontSize: '0.85rem' }}
@@ -649,10 +715,21 @@ export default function AssignmentsPage() {
                                   </div>
                                 </td>
                                 <td style={{ padding: '12px 16px' }}>
-                                  <span style={{ fontSize: '0.85rem', color: 'var(--muted)' }}>
-                                    {a.targetBranch ? `${a.targetBranch} ` : 'All Branches '}
-                                    {a.targetSection ? `(${a.targetSection})` : ''}
-                                  </span>
+                                  <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '6px' }}>
+                                    <span style={{ fontSize: '0.85rem', color: 'var(--muted)' }}>
+                                      {a.targetBranch ? `${a.targetBranch} ` : 'All Branches '}
+                                      {a.targetSection ? `(${a.targetSection})` : ''}
+                                    </span>
+                                    {a.targetSemester ? (
+                                      <span style={{ fontSize: '0.72rem', fontWeight: 600, padding: '2px 7px', borderRadius: '999px', backgroundColor: 'rgba(139, 92, 246, 0.1)', color: '#7c3aed', border: '1px solid rgba(139, 92, 246, 0.25)' }}>
+                                        Sem {a.targetSemester}
+                                      </span>
+                                    ) : Array.isArray(a.semesters) && a.semesters.length > 0 ? (
+                                      <span style={{ fontSize: '0.72rem', fontWeight: 600, padding: '2px 7px', borderRadius: '999px', backgroundColor: 'rgba(100, 116, 139, 0.1)', color: 'var(--muted)', border: '1px solid rgba(100, 116, 139, 0.2)' }}>
+                                        Sem {a.semesters.join(', ')}
+                                      </span>
+                                    ) : null}
+                                  </div>
                                 </td>
                                 <td style={{ padding: '12px 16px', color: 'var(--muted)' }}>
                                   <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
@@ -733,17 +810,20 @@ export default function AssignmentsPage() {
                                           return (sa.student.branch || '').trim().toLowerCase() === expandedBranchFilter.toLowerCase();
                                         });
 
+                                        const getSaSemester = (saItem: any) =>
+                                          (saItem.semester || assignmentDetails?.targetSemester || saItem.student?.semester || '').trim();
+
                                         const assignmentSemesters = Array.from(
                                           new Set(
                                             afterBranch
-                                              .map(sa => sa.student.semester?.trim())
+                                              .map(saItem => getSaSemester(saItem))
                                               .filter((s): s is string => Boolean(s))
                                           )
-                                        ).sort((x, y) => x.localeCompare(y, undefined, { numeric: true, sensitivity: 'base' }));
+                                        ).sort(compareSemestersAsc);
 
-                                        const afterSemester = afterBranch.filter(sa => {
+                                        const afterSemester = afterBranch.filter(saItem => {
                                           if (expandedSemesterFilter === 'all') return true;
-                                          return (sa.student.semester || '').trim().toLowerCase() === expandedSemesterFilter.toLowerCase();
+                                          return isSameSemester(getSaSemester(saItem), expandedSemesterFilter);
                                         });
 
                                         const assignmentSections = Array.from(
@@ -1126,7 +1206,7 @@ export default function AssignmentsPage() {
                                                         <td style={{ padding: '9px 14px', fontWeight: 600, fontSize: '0.84rem' }}>{student.rollNumber}</td>
                                                         <td style={{ padding: '9px 14px', fontSize: '0.85rem' }}>{student.name}</td>
                                                         <td style={{ padding: '9px 14px', fontSize: '0.83rem', color: 'var(--muted)' }}>{student.branch || '—'}</td>
-                                                        <td style={{ padding: '9px 14px', fontSize: '0.83rem', color: 'var(--muted)' }}>{student.semester || '—'}</td>
+                                                        <td style={{ padding: '9px 14px', fontSize: '0.83rem', color: 'var(--muted)' }}>{(sa as any).semester || (assignmentDetails as any)?.targetSemester || student.semester || '—'}</td>
                                                         <td style={{ padding: '9px 14px', fontSize: '0.83rem', color: 'var(--muted)' }}>{student.section || '—'}</td>
                                                         <td style={{ padding: '9px 14px', fontSize: '0.82rem' }}>
                                                           {savedEmail ? (
@@ -1405,8 +1485,21 @@ export default function AssignmentsPage() {
                   required
                 />
               </div>
-              <div style={{ display: 'flex', gap: '16px' }}>
-                <div style={{ flex: 1 }}>
+              <div style={{ display: 'flex', gap: '16px', flexWrap: 'wrap' }}>
+                <div style={{ flex: 1, minWidth: '140px' }}>
+                  <label style={{ display: 'block', marginBottom: '8px', fontSize: '0.85rem', fontWeight: 600 }}>Target Semester (Optional)</label>
+                  <select
+                    value={editTargetSemester}
+                    onChange={(e) => setEditTargetSemester(e.target.value)}
+                    style={{ width: '100%', padding: '10px', borderRadius: '8px', border: '1px solid var(--surface-border)', backgroundColor: 'var(--background)' }}
+                  >
+                    <option value="">All Semesters</option>
+                    {STANDARD_SEMESTERS.map(sem => (
+                      <option key={sem} value={sem}>Sem {sem}</option>
+                    ))}
+                  </select>
+                </div>
+                <div style={{ flex: 1, minWidth: '140px' }}>
                   <label style={{ display: 'block', marginBottom: '8px', fontSize: '0.85rem', fontWeight: 600 }}>Target Branch (Optional)</label>
                   <select
                     value={editTargetBranch}
@@ -1419,7 +1512,7 @@ export default function AssignmentsPage() {
                     ))}
                   </select>
                 </div>
-                <div style={{ flex: 1 }}>
+                <div style={{ flex: 1, minWidth: '140px' }}>
                   <label style={{ display: 'block', marginBottom: '8px', fontSize: '0.85rem', fontWeight: 600 }}>Target Section (Optional)</label>
                   <input
                     type="text"

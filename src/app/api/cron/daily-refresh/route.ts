@@ -3,6 +3,8 @@ import { prisma } from '@/lib/prisma';
 import { scrapeProfile, fetchRecentAcSubmissions } from '@/lib/scraping/scrapeProfile';
 import { extractUsername } from '@/lib/scraping/urlAllowlist';
 import { isAssignmentMatch } from '@/lib/scraping/titleNormalizer';
+import { isSameSemester, normalizeSemester } from '@/lib/semester';
+import { ensureAssignmentSemesterSchema } from '@/lib/semesterDb';
 
 export const dynamic = 'force-dynamic';
 
@@ -13,6 +15,7 @@ export async function GET(req: Request) {
   }
 
   try {
+    await ensureAssignmentSemesterSchema();
     // To handle 20,000+ students, we scrape a chunk of 500 students at a time.
     // Ordered by `lastScrapedAt` ascending (nulls first) so everyone is updated eventually.
     const students = await prisma.student.findMany({
@@ -52,7 +55,7 @@ export async function GET(req: Request) {
         }
       });
 
-      const pendingAssignments = await prisma.studentAssignment.findMany({
+      const rawPendingAssignments = await prisma.studentAssignment.findMany({
         where: {
           studentId: student.id,
           status: 'pending'
@@ -60,6 +63,15 @@ export async function GET(req: Request) {
         include: {
           assignment: true
         }
+      });
+
+      const studentCurrentSem = normalizeSemester(student.semester);
+      const pendingAssignments = rawPendingAssignments.filter((pa) => {
+        const assignedSem = normalizeSemester(pa.semester || pa.assignment?.targetSemester);
+        if (studentCurrentSem && assignedSem) {
+          return isSameSemester(assignedSem, studentCurrentSem);
+        }
+        return true;
       });
 
       if (username) {

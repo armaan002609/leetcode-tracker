@@ -2,29 +2,54 @@ import { NextResponse } from 'next/server';
 import { prisma } from '@/lib/prisma';
 import { getServerSession } from 'next-auth';
 import { authOptions } from '@/lib/auth';
+import { isSameSemester, normalizeSemester } from '@/lib/semester';
+import { ensureAssignmentSemesterSchema } from '@/lib/semesterDb';
 
-export async function GET() {
+export async function GET(req: Request) {
   try {
     const session = await getServerSession(authOptions);
     if (!session || (session.user as any).role !== 'admin') {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
     }
 
-    const allAssignments = await prisma.assignment.findMany({ orderBy: { createdAt: 'asc' } });
-    
-    const allStudentAssignments = await prisma.studentAssignment.findMany({
-      include: {
-        student: true,
-        assignment: true
-      }
-    });
+    await ensureAssignmentSemesterSchema();
+
+    const { searchParams } = new URL(req.url);
+    const semesterFilter = normalizeSemester(searchParams.get('semester'));
+
+    const [rawAssignments, rawStudentAssignments] = await Promise.all([
+      prisma.assignment.findMany({ orderBy: { createdAt: 'asc' } }),
+      prisma.studentAssignment.findMany({
+        include: {
+          student: true,
+          assignment: true
+        }
+      })
+    ]);
+
+    const filteredStudentAssignments = semesterFilter
+      ? rawStudentAssignments.filter((sa) =>
+          isSameSemester(sa.semester || sa.assignment?.targetSemester, semesterFilter)
+        )
+      : rawStudentAssignments;
+
+    const relevantAssignmentIds = new Set(filteredStudentAssignments.map((sa) => sa.assignmentId));
+
+    const allAssignments = semesterFilter
+      ? rawAssignments.filter(
+          (a) =>
+            relevantAssignmentIds.has(a.id) ||
+            (a.targetSemester && isSameSemester(a.targetSemester, semesterFilter))
+        )
+      : rawAssignments;
 
     // Group by student
     const studentMap = new Map();
-    for (const sa of allStudentAssignments) {
+    for (const sa of filteredStudentAssignments) {
       if (!studentMap.has(sa.student.id)) {
         studentMap.set(sa.student.id, {
           student: sa.student,
+          assignedSem: sa.semester || sa.student.semester || '',
           assignments: {}
         });
       }
@@ -59,7 +84,7 @@ export async function GET() {
         s.rollNumber,
         s.name,
         s.branch || '',
-        s.semester || '',
+        semesterFilter || data.assignedSem || s.semester || '',
         s.section || '',
         s.mentor || '',
         s.url,
@@ -87,10 +112,14 @@ export async function GET() {
       ...rows.map(row => row.map(cell => `"${String(cell).replace(/"/g, '""')}"`).join(','))
     ].join('\n');
 
+    const filename = semesterFilter
+      ? `assignments_sem_${semesterFilter}_pivot_report.csv`
+      : 'all_assignments_pivot_report.csv';
+
     return new NextResponse(csvContent, {
       headers: {
         'Content-Type': 'text/csv',
-        'Content-Disposition': `attachment; filename="all_assignments_pivot_report.csv"`
+        'Content-Disposition': `attachment; filename="${filename}"`
       }
     });
   } catch (error: any) {

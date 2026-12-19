@@ -53,17 +53,20 @@ model User {
 }
 
 model Assignment {
-  id            String  @id @default(uuid())
-  titleSlug     String
-  title         String?
-  targetBranch  String? // If null, assigned to all branches
-  targetSection String? // If null, assigned to all sections
+  id             String  @id @default(uuid())
+  titleSlug      String
+  title          String?
+  targetBranch   String? // If null, assigned to all branches
+  targetSemester String? // If null, assigned across current semesters
+  targetSection  String? // If null, assigned to all sections
 
   assignedById String
   assignedBy   User     @relation(fields: [assignedById], references: [id])
   createdAt    DateTime @default(now())
 
   studentAssignments StudentAssignment[]
+
+  @@index([targetSemester])
 }
 
 model StudentAssignment {
@@ -73,11 +76,13 @@ model StudentAssignment {
   assignmentId String
   assignment   Assignment @relation(fields: [assignmentId], references: [id], onDelete: Cascade)
 
+  semester    String?   // Semester snapshot in which this question was assigned
   status      String    @default("pending") // "pending", "completed"
   completedAt DateTime?
 
   @@unique([studentId, assignmentId])
   @@index([assignmentId, status])
+  @@index([studentId, semester])
 }
 
 model Submission {

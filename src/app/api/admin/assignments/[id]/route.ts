@@ -3,6 +3,12 @@ import { prisma } from '@/lib/prisma';
 import { getServerSession } from 'next-auth';
 import { authOptions } from '@/lib/auth';
 import { getQuestionVariants, isAssignmentMatch } from '@/lib/scraping/titleNormalizer';
+import {
+  buildSectionWhereCondition,
+  buildSemesterWhereCondition,
+  normalizeSemester,
+} from '@/lib/semester';
+import { ensureAssignmentSemesterSchema } from '@/lib/semesterDb';
 
 export async function GET(req: Request, { params }: { params: Promise<{ id: string }> }) {
   try {
@@ -10,6 +16,8 @@ export async function GET(req: Request, { params }: { params: Promise<{ id: stri
     if (!session || (session.user as any).role !== 'admin') {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
     }
+
+    await ensureAssignmentSemesterSchema();
 
     const { id } = await params;
 
@@ -70,9 +78,12 @@ export async function PUT(req: Request, { params }: { params: Promise<{ id: stri
     if (!session || (session.user as any).role !== 'admin') {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
     }
+
+    await ensureAssignmentSemesterSchema();
+
     const { id } = await params;
     const body = await req.json();
-    const { url, title, targetBranch, targetSection } = body;
+    const { url, title, targetBranch, targetSemester, targetSection } = body;
 
     let titleSlug = undefined;
     if (url) {
@@ -82,10 +93,15 @@ export async function PUT(req: Request, { params }: { params: Promise<{ id: stri
       }
     }
 
+    const normTargetSem = normalizeSemester(targetSemester);
+    const trimmedBranch = targetBranch && String(targetBranch).trim() !== '' ? String(targetBranch).trim() : null;
+    const trimmedSection = targetSection && String(targetSection).trim() !== '' ? String(targetSection).trim() : null;
+
     const updateData: any = {
       title,
-      targetBranch: targetBranch || null,
-      targetSection: targetSection || null,
+      targetBranch: trimmedBranch,
+      targetSemester: normTargetSem,
+      targetSection: trimmedSection,
     };
     if (titleSlug) {
       updateData.titleSlug = titleSlug;
@@ -96,11 +112,22 @@ export async function PUT(req: Request, { params }: { params: Promise<{ id: stri
       data: updateData
     });
 
-    const filter: any = {};
-    if (targetBranch) filter.branch = targetBranch;
-    if (targetSection) filter.section = targetSection;
+    const andConditions: any[] = [];
+    if (trimmedBranch) {
+      andConditions.push({ branch: { equals: trimmedBranch, mode: 'insensitive' as const } });
+    }
+    const semCond = buildSemesterWhereCondition('semester', normTargetSem);
+    if (semCond) {
+      andConditions.push(semCond);
+    }
+    const secCond = buildSectionWhereCondition('section', trimmedSection);
+    if (secCond) {
+      andConditions.push(secCond);
+    }
 
-    const students = await prisma.student.findMany({ where: filter });
+    const students = await prisma.student.findMany({
+      where: andConditions.length > 0 ? { AND: andConditions } : {},
+    });
     const studentIds = students.map(s => s.id);
 
     // Delete ALL existing student assignments so we can freshly re-evaluate 
@@ -123,7 +150,7 @@ export async function PUT(req: Request, { params }: { params: Promise<{ id: stri
         }
       });
       
-      const submissionMap = new Map();
+      const submissionMap = new Map<string, Date>();
       existingSubmissions.forEach(sub => {
         if (isAssignmentMatch(assignment, sub)) {
           if (!submissionMap.has(sub.studentId)) {
@@ -137,6 +164,7 @@ export async function PUT(req: Request, { params }: { params: Promise<{ id: stri
         return {
           studentId: student.id,
           assignmentId: assignment.id,
+          semester: normTargetSem || normalizeSemester(student.semester) || null,
           status: completedAt ? 'completed' : 'pending',
           completedAt: completedAt || null
         };

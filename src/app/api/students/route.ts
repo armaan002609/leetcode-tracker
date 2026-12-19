@@ -5,6 +5,8 @@ import { z } from 'zod';
 
 import { getServerSession } from 'next-auth';
 import { authOptions } from '@/lib/auth';
+import { normalizeSemester } from '@/lib/semester';
+import { ensureAssignmentSemesterSchema } from '@/lib/semesterDb';
 
 export const dynamic = 'force-dynamic';
 
@@ -63,6 +65,9 @@ export async function POST(req: Request) {
 
     const studentsToUpsert = parsed.data;
 
+    // Ensure existing assignments keep their previous semester snapshot before any student semester updates
+    await ensureAssignmentSemesterSchema();
+
     // Process upserts in chunks to avoid connection timeouts or limits
     const CHUNK_SIZE = 50;
     let successCount = 0;
@@ -71,14 +76,15 @@ export async function POST(req: Request) {
       const chunk = studentsToUpsert.slice(i, i + CHUNK_SIZE);
       
       await prisma.$transaction(
-        chunk.map(student => 
-          prisma.student.upsert({
+        chunk.map(student => {
+          const normalizedSem = normalizeSemester(student.semester) ?? student.semester ?? null;
+          return prisma.student.upsert({
             where: { rollNumber: student.rollNumber },
             update: {
               name: student.name,
               ...(student.email ? { email: student.email } : {}),
               branch: student.branch,
-              semester: student.semester,
+              ...(normalizedSem !== null ? { semester: normalizedSem } : {}),
               section: student.section,
               mentor: student.mentor,
               url: student.url,
@@ -89,14 +95,14 @@ export async function POST(req: Request) {
               name: student.name,
               email: student.email || null,
               branch: student.branch,
-              semester: student.semester,
+              semester: normalizedSem,
               section: student.section,
               mentor: student.mentor,
               url: student.url,
               status: 'pending'
             }
-          })
-        )
+          });
+        })
       );
       successCount += chunk.length;
     }

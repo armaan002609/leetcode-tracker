@@ -12,9 +12,12 @@ export async function POST(req: Request) {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
     }
 
-    const result = await reconcileAllAssignments();
+    const body = await req.json().catch(() => ({}));
+    const targetSemester = typeof body?.semester === 'string' ? body.semester : undefined;
+
+    const result = await reconcileAllAssignments(targetSemester);
     return NextResponse.json({ 
-      message: `Reconciliation complete. Checked ${result.checked} pending assignments, updated ${result.reconciled} to completed.`,
+      message: `Reconciliation complete. Checked ${result.checked} active pending assignments, updated ${result.reconciled} to completed.`,
       ...result 
     });
   } catch (error: any) {

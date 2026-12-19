@@ -4,6 +4,8 @@ import { getServerSession } from 'next-auth';
 import { authOptions } from '@/lib/auth';
 import { sendMultiAssignmentReminder } from '@/lib/email';
 import { isAssignmentMatch } from '@/lib/scraping/titleNormalizer';
+import { buildSemesterWhereCondition, isSameSemester, normalizeSemester } from '@/lib/semester';
+import { ensureAssignmentSemesterSchema } from '@/lib/semesterDb';
 
 export const dynamic = 'force-dynamic';
 
@@ -34,6 +36,7 @@ export async function POST(req: Request) {
       recipientMode = 'bcc', 
       previewOnly = false,
       filterBranch = '',
+      filterSemester = '',
       filterSection = '',
     } = body;
     let defaultDomain = '';
@@ -104,13 +107,22 @@ export async function POST(req: Request) {
       }
     }
 
-    // 2. Query pending student assignments for the selected problems, filtered by branch/section if provided
+    await ensureAssignmentSemesterSchema();
+
+    // 2. Query pending student assignments for the selected problems, filtered by branch/semester/section if provided
     const studentFilter: any = {};
     if (typeof filterBranch === 'string' && filterBranch.trim() !== '' && filterBranch.toLowerCase() !== 'all') {
       studentFilter.branch = { equals: filterBranch.trim(), mode: 'insensitive' };
     }
     if (typeof filterSection === 'string' && filterSection.trim() !== '' && filterSection.toLowerCase() !== 'all') {
       studentFilter.section = { equals: filterSection.trim(), mode: 'insensitive' };
+    }
+    const normFilterSemester = typeof filterSemester === 'string' ? normalizeSemester(filterSemester) : null;
+    if (normFilterSemester) {
+      const semCond = buildSemesterWhereCondition('semester', normFilterSemester);
+      if (semCond) {
+        Object.assign(studentFilter, semCond);
+      }
     }
 
     const pendingStudentAssignments = await prisma.studentAssignment.findMany({
@@ -121,6 +133,7 @@ export async function POST(req: Request) {
       },
       select: {
         assignmentId: true,
+        semester: true,
         student: {
           select: {
             id: true,
@@ -128,17 +141,24 @@ export async function POST(req: Request) {
             name: true,
             email: true,
             branch: true,
+            semester: true,
             section: true,
           },
         },
       },
     });
 
-    // In-memory verification for exact branch and section matching
+    // In-memory verification for exact branch, semester, and section matching
     const rawPendingAssignments = pendingStudentAssignments.filter(psa => {
       const student = psa.student;
       if (filterBranch && filterBranch.trim() !== '' && filterBranch.toLowerCase() !== 'all') {
         if (!student.branch || student.branch.trim().toLowerCase() !== filterBranch.trim().toLowerCase()) {
+          return false;
+        }
+      }
+      if (normFilterSemester) {
+        const assignedSem = psa.semester || student.semester;
+        if (!assignedSem || !isSameSemester(assignedSem, normFilterSemester)) {
           return false;
         }
       }

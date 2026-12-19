@@ -2,6 +2,7 @@ import { NextResponse } from 'next/server';
 import { prisma } from '@/lib/prisma';
 import { getServerSession } from 'next-auth';
 import { authOptions } from '@/lib/auth';
+import { ensureAssignmentSemesterSchema } from '@/lib/semesterDb';
 
 export async function GET(req: Request, { params }: { params: Promise<{ id: string }> }) {
   try {
@@ -9,6 +10,8 @@ export async function GET(req: Request, { params }: { params: Promise<{ id: stri
     if (!session || (session.user as any).role !== 'admin') {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
     }
+
+    await ensureAssignmentSemesterSchema();
 
     const { id } = await params;
 
@@ -59,7 +62,7 @@ export async function GET(req: Request, { params }: { params: Promise<{ id: stri
         s.rollNumber,
         s.name,
         s.branch || '',
-        s.semester || '',
+        sa.semester || assignment.targetSemester || s.semester || '',
         s.section || '',
         s.mentor || '',
         s.url,

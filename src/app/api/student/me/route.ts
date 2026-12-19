@@ -3,6 +3,8 @@ import { getServerSession } from 'next-auth';
 import { authOptions } from '@/lib/auth';
 import { prisma } from '@/lib/prisma';
 import { reconcileStudentAssignments } from '@/lib/scraping/titleNormalizer';
+import { compareSemestersDesc, isSameSemester, normalizeSemester } from '@/lib/semester';
+import { ensureAssignmentSemesterSchema } from '@/lib/semesterDb';
 import {
   ensureStudentCredentialTable,
   findMatchingStudentId,
@@ -18,6 +20,7 @@ export async function GET() {
     }
 
     await ensureStudentCredentialTable();
+    await ensureAssignmentSemesterSchema();
 
     const credentialId = (session.user as any).id as string;
     const credential = await prisma.studentCredential.findUnique({
@@ -138,6 +141,7 @@ export async function GET() {
               title: true,
               titleSlug: true,
               targetBranch: true,
+              targetSemester: true,
               targetSection: true,
               createdAt: true,
             },
@@ -184,6 +188,52 @@ export async function GET() {
       });
     }
 
+    const activeSemester = normalizeSemester(student.semester || credential.semester);
+
+    const mappedAssignments = studentAssignments.map((sa) => {
+      const sem = normalizeSemester(sa.semester || sa.assignment.targetSemester);
+      return {
+        id: sa.id,
+        assignmentId: sa.assignment.id,
+        title: sa.assignment.title || sa.assignment.titleSlug,
+        titleSlug: sa.assignment.titleSlug,
+        semester: sem,
+        status: sa.status,
+        completedAt: sa.completedAt,
+        assignedAt: sa.assignment.createdAt,
+      };
+    });
+
+    // Strictly isolate current semester assignments so previous semester questions don't bleed into the next semester
+    const currentAssignments = activeSemester
+      ? mappedAssignments.filter((item) => !item.semester || isSameSemester(item.semester, activeSemester))
+      : mappedAssignments;
+
+    // Group any past-semester assignments separately as read-only archived semester history
+    const historyMap = new Map<string, typeof mappedAssignments>();
+    if (activeSemester) {
+      for (const item of mappedAssignments) {
+        if (item.semester && !isSameSemester(item.semester, activeSemester)) {
+          const list = historyMap.get(item.semester) || [];
+          list.push(item);
+          historyMap.set(item.semester, list);
+        }
+      }
+    }
+
+    const semesterHistory = Array.from(historyMap.entries())
+      .sort(([semA], [semB]) => compareSemestersDesc(semA, semB))
+      .map(([sem, list]) => {
+        const completed = list.filter((i) => i.status === 'completed').length;
+        return {
+          semester: sem,
+          total: list.length,
+          completed,
+          pending: list.length - completed,
+          assignments: list,
+        };
+      });
+
     return NextResponse.json({
       linked: true,
       profile: {
@@ -192,7 +242,7 @@ export async function GET() {
         enrollmentNo: credential.enrollmentNo,
         rosterRollNumber: student.rollNumber,
         branch: student.branch || credential.stream || null,
-        semester: student.semester || credential.semester || null,
+        semester: activeSemester || student.semester || credential.semester || null,
         section: student.section || credential.section || null,
         labBatch: credential.labBatch || null,
         mentor: student.mentor || null,
@@ -210,15 +260,8 @@ export async function GET() {
         badges: student.badges ?? 0,
         lastScrapedAt: student.lastScrapedAt,
       },
-      assignments: studentAssignments.map((sa) => ({
-        id: sa.id,
-        assignmentId: sa.assignment.id,
-        title: sa.assignment.title || sa.assignment.titleSlug,
-        titleSlug: sa.assignment.titleSlug,
-        status: sa.status,
-        completedAt: sa.completedAt,
-        assignedAt: sa.assignment.createdAt,
-      })),
+      assignments: currentAssignments,
+      semesterHistory,
       submissions,
     });
   } catch (error: any) {

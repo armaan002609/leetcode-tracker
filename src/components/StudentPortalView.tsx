@@ -24,9 +24,18 @@ interface StudentAssignmentItem {
   assignmentId: string;
   title: string;
   titleSlug: string;
+  semester?: string | null;
   status: string;
   completedAt: string | null;
   assignedAt: string;
+}
+
+interface SemesterHistoryBucket {
+  semester: string;
+  total: number;
+  completed: number;
+  pending: number;
+  assignments: StudentAssignmentItem[];
 }
 
 interface SubmissionItem {
@@ -64,6 +73,7 @@ interface StudentPortalData {
     lastScrapedAt: string | null;
   } | null;
   assignments: StudentAssignmentItem[];
+  semesterHistory?: SemesterHistoryBucket[];
   submissions: SubmissionItem[];
 }
 
@@ -77,6 +87,7 @@ export default function StudentPortalView({ isDemo = false }: { isDemo?: boolean
 
   const [statusFilter, setStatusFilter] = useState<"all" | "pending" | "completed">("all");
   const [searchQuery, setSearchQuery] = useState("");
+  const [selectedSemesterView, setSelectedSemesterView] = useState<string>("current");
 
   const userRole = (session?.user as any)?.role as string | undefined;
   const userId = (session?.user as any)?.id as string | undefined;
@@ -127,17 +138,39 @@ export default function StudentPortalView({ isDemo = false }: { isDemo?: boolean
     }
   };
 
-  const assignments = data?.assignments || [];
-  const totalAssigned = assignments.length;
-  const completedCount = useMemo(
-    () => assignments.filter((a) => a.status === "completed").length,
-    [assignments]
+  const currentAssignments = data?.assignments || [];
+  const semesterHistory = data?.semesterHistory || [];
+  const activeArchivedBucket = useMemo(
+    () =>
+      selectedSemesterView === "current"
+        ? null
+        : semesterHistory.find((h) => h.semester === selectedSemesterView) || null,
+    [selectedSemesterView, semesterHistory]
   );
-  const pendingCount = totalAssigned - completedCount;
-  const completionPct = totalAssigned > 0 ? Math.round((completedCount / totalAssigned) * 100) : 0;
+
+  // KPI cards always track strictly the student's current semester
+  const totalCurrentAssigned = currentAssignments.length;
+  const completedCurrentCount = useMemo(
+    () => currentAssignments.filter((a) => a.status === "completed").length,
+    [currentAssignments]
+  );
+  const pendingCurrentCount = totalCurrentAssigned - completedCurrentCount;
+  const completionPct =
+    totalCurrentAssigned > 0 ? Math.round((completedCurrentCount / totalCurrentAssigned) * 100) : 0;
+
+  // Displayed table respects selectedSemesterView (current semester by default, or archived past semester)
+  const displayedBucketAssignments = activeArchivedBucket
+    ? activeArchivedBucket.assignments
+    : currentAssignments;
+  const totalDisplayed = displayedBucketAssignments.length;
+  const completedDisplayedCount = useMemo(
+    () => displayedBucketAssignments.filter((a) => a.status === "completed").length,
+    [displayedBucketAssignments]
+  );
+  const pendingDisplayedCount = totalDisplayed - completedDisplayedCount;
 
   const filteredAssignments = useMemo(() => {
-    return assignments.filter((a) => {
+    return displayedBucketAssignments.filter((a) => {
       if (statusFilter === "pending" && a.status !== "pending") return false;
       if (statusFilter === "completed" && a.status !== "completed") return false;
       if (searchQuery.trim()) {
@@ -148,7 +181,7 @@ export default function StudentPortalView({ isDemo = false }: { isDemo?: boolean
       }
       return true;
     });
-  }, [assignments, statusFilter, searchQuery]);
+  }, [displayedBucketAssignments, statusFilter, searchQuery]);
 
   const formatDateTime = (iso: string | null) => {
     if (!iso) return "—";
@@ -386,17 +419,19 @@ export default function StudentPortalView({ isDemo = false }: { isDemo?: boolean
                 <div className="kpi-grid" style={{ marginBottom: "24px" }}>
                   <div className="kpi-card">
                     <div className="kpi-header">
-                      <span className="kpi-title">Assigned Questions</span>
+                      <span className="kpi-title">
+                        Assigned Questions {data.profile.semester ? `(${data.profile.semester} Sem)` : ""}
+                      </span>
                       <div className="kpi-icon-pill" style={{ background: "rgba(164, 14, 25, 0.08)", color: "var(--primary)" }}>
                         <Target size={20} />
                       </div>
                     </div>
                     <div className="kpi-value">
-                      {completedCount} / {totalAssigned}
+                      {completedCurrentCount} / {totalCurrentAssigned}
                     </div>
                     <div className="kpi-footer">
                       <div className="kpi-subtext">
-                        <strong>{completionPct}%</strong> completed
+                        <strong>{completionPct}%</strong> completed in current semester
                       </div>
                       <div className="kpi-ratio-bar">
                         <div
@@ -409,23 +444,29 @@ export default function StudentPortalView({ isDemo = false }: { isDemo?: boolean
 
                   <div className="kpi-card">
                     <div className="kpi-header">
-                      <span className="kpi-title">Pending Questions</span>
+                      <span className="kpi-title">
+                        Pending Questions {data.profile.semester ? `(${data.profile.semester} Sem)` : ""}
+                      </span>
                       <div
                         className="kpi-icon-pill"
                         style={{
-                          background: pendingCount > 0 ? "rgba(245, 158, 11, 0.12)" : "rgba(16, 185, 129, 0.1)",
-                          color: pendingCount > 0 ? "#d97706" : "#059669",
+                          background: pendingCurrentCount > 0 ? "rgba(245, 158, 11, 0.12)" : "rgba(16, 185, 129, 0.1)",
+                          color: pendingCurrentCount > 0 ? "#d97706" : "#059669",
                         }}
                       >
-                        {pendingCount > 0 ? <Clock size={20} /> : <CheckCircle2 size={20} />}
+                        {pendingCurrentCount > 0 ? <Clock size={20} /> : <CheckCircle2 size={20} />}
                       </div>
                     </div>
-                    <div className="kpi-value" style={{ color: pendingCount > 0 ? "#d97706" : "#059669" }}>
-                      {pendingCount}
+                    <div className="kpi-value" style={{ color: pendingCurrentCount > 0 ? "#d97706" : "#059669" }}>
+                      {pendingCurrentCount}
                     </div>
                     <div className="kpi-footer">
                       <div className="kpi-subtext">
-                        {pendingCount > 0 ? "Needs submission on LeetCode" : "All assigned questions completed!"}
+                        {totalCurrentAssigned === 0
+                          ? "No questions assigned in this semester yet"
+                          : pendingCurrentCount > 0
+                            ? "Needs submission on LeetCode"
+                            : "All assigned questions completed!"}
                       </div>
                     </div>
                   </div>
@@ -477,8 +518,39 @@ export default function StudentPortalView({ isDemo = false }: { isDemo?: boolean
                   >
                     <div style={{ display: "flex", alignItems: "center", gap: "10px", flexWrap: "wrap" }}>
                       <h3 className="card-title" style={{ margin: 0 }}>
-                        My Assigned Questions ({totalAssigned})
+                        {activeArchivedBucket
+                          ? `Archived Sem ${activeArchivedBucket.semester} Questions (${totalDisplayed})`
+                          : `My Assigned Questions (${totalDisplayed})`}
                       </h3>
+                      {semesterHistory.length > 0 && (
+                        <select
+                          aria-label="Select Semester"
+                          value={selectedSemesterView}
+                          onChange={(e) => {
+                            setSelectedSemesterView(e.target.value);
+                            setStatusFilter("all");
+                          }}
+                          style={{
+                            padding: "4px 10px",
+                            fontSize: "0.78rem",
+                            fontWeight: 600,
+                            borderRadius: "6px",
+                            border: "1px solid var(--surface-border)",
+                            background: selectedSemesterView !== "current" ? "#eff6ff" : "white",
+                            color: selectedSemesterView !== "current" ? "#1d4ed8" : "var(--foreground)",
+                            cursor: "pointer",
+                          }}
+                        >
+                          <option value="current">
+                            {data.profile.semester ? `Sem ${data.profile.semester} (Current)` : "Current Semester"} ({totalCurrentAssigned})
+                          </option>
+                          {semesterHistory.map((h) => (
+                            <option key={h.semester} value={h.semester}>
+                              Sem {h.semester} Archive ({h.completed}/{h.total})
+                            </option>
+                          ))}
+                        </select>
+                      )}
                       <div style={{ display: "inline-flex", background: "#e2e8f0", padding: "2px", borderRadius: "6px", gap: "2px" }}>
                         <button
                           type="button"
@@ -494,7 +566,7 @@ export default function StudentPortalView({ isDemo = false }: { isDemo?: boolean
                             color: statusFilter === "all" ? "var(--primary)" : "var(--muted)",
                           }}
                         >
-                          All ({totalAssigned})
+                          All ({totalDisplayed})
                         </button>
                         <button
                           type="button"
@@ -510,7 +582,7 @@ export default function StudentPortalView({ isDemo = false }: { isDemo?: boolean
                             color: statusFilter === "pending" ? "#d97706" : "var(--muted)",
                           }}
                         >
-                          Pending ({pendingCount})
+                          Pending ({pendingDisplayedCount})
                         </button>
                         <button
                           type="button"
@@ -526,7 +598,7 @@ export default function StudentPortalView({ isDemo = false }: { isDemo?: boolean
                             color: statusFilter === "completed" ? "#059669" : "var(--muted)",
                           }}
                         >
-                          Completed ({completedCount})
+                          Completed ({completedDisplayedCount})
                         </button>
                       </div>
                     </div>
@@ -558,7 +630,35 @@ export default function StudentPortalView({ isDemo = false }: { isDemo?: boolean
                     </div>
                   </div>
 
-                  {pendingCount > 0 && (
+                  {activeArchivedBucket && (
+                    <div
+                      style={{
+                        padding: "10px 18px",
+                        background: "#eff6ff",
+                        borderBottom: "1px solid #bfdbfe",
+                        color: "#1e40af",
+                        fontSize: "0.82rem",
+                        display: "flex",
+                        justifyContent: "space-between",
+                        alignItems: "center",
+                        flexWrap: "wrap",
+                        gap: "8px",
+                      }}
+                    >
+                      <span>
+                        <strong>Archived Semester (Sem {activeArchivedBucket.semester}):</strong> These questions were assigned in Sem {activeArchivedBucket.semester} and do not count toward your current semester.
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => setSelectedSemesterView("current")}
+                        style={{ background: "none", border: "none", color: "#1d4ed8", fontWeight: 600, textDecoration: "underline", cursor: "pointer", fontSize: "0.8rem" }}
+                      >
+                        Back to Current Semester
+                      </button>
+                    </div>
+                  )}
+
+                  {!activeArchivedBucket && pendingDisplayedCount > 0 && (
                     <div
                       style={{
                         padding: "10px 18px",
@@ -574,8 +674,10 @@ export default function StudentPortalView({ isDemo = false }: { isDemo?: boolean
 
                   {filteredAssignments.length === 0 ? (
                     <div style={{ padding: "32px", textAlign: "center", color: "var(--muted)", fontSize: "0.9rem" }}>
-                      {totalAssigned === 0
-                        ? "No questions have been assigned to you yet."
+                      {totalDisplayed === 0
+                        ? data.profile.semester
+                          ? `No questions have been assigned in Sem ${data.profile.semester} yet.`
+                          : "No questions have been assigned to you yet."
                         : "No questions match the selected filter."}
                     </div>
                   ) : (

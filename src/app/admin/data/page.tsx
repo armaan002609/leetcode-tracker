@@ -3,8 +3,9 @@
 import React, { useState, useEffect, useCallback } from 'react';
 import { useSession } from 'next-auth/react';
 import { useRouter } from 'next/navigation';
-import { ChevronDown, ChevronRight, Search, Database, ChevronLeft, Download, CheckCircle2, Clock, Lock, HelpCircle, AlertTriangle, RotateCw, Edit2, Users, X, AlertCircle, Target } from 'lucide-react';
+import { ChevronDown, ChevronRight, Search, Database, ChevronLeft, Download, CheckCircle2, Clock, Lock, HelpCircle, AlertTriangle, RotateCw, Edit2, Users, X, AlertCircle, Target, GraduationCap, ArrowRight } from 'lucide-react';
 import Link from 'next/link';
+import { STANDARD_SEMESTERS, getNextSemester } from '@/lib/semester';
 
 const StatusIcon = ({ status }: { status: string }) => {
   switch (status) {
@@ -32,6 +33,7 @@ export default function DataExplorer() {
 
   const [search, setSearch] = useState("");
   const [branch, setBranch] = useState("All Branches");
+  const [semester, setSemester] = useState("");
   const [section, setSection] = useState("");
 
   const [availableBranches, setAvailableBranches] = useState<string[]>([]);
@@ -49,6 +51,103 @@ export default function DataExplorer() {
   const [isSubmittingBatchMentor, setIsSubmittingBatchMentor] = useState(false);
   const [batchMentorSuccess, setBatchMentorSuccess] = useState("");
   const [batchMentorError, setBatchMentorError] = useState("");
+
+  // Promote semester modal states
+  const [showPromoteModal, setShowPromoteModal] = useState(false);
+  const [promoteBranch, setPromoteBranch] = useState("");
+  const [promoteFromSem, setPromoteFromSem] = useState("");
+  const [promoteToSem, setPromoteToSem] = useState("");
+  const [promoteSection, setPromoteSection] = useState("");
+  const [syncPortalCredentials, setSyncPortalCredentials] = useState(true);
+  const [promotePreviewCount, setPromotePreviewCount] = useState<number | null>(null);
+  const [availablePromoteSemesters, setAvailablePromoteSemesters] = useState<string[]>([]);
+  const [isPromoting, setIsPromoting] = useState(false);
+  const [promoteSuccess, setPromoteSuccess] = useState("");
+  const [promoteError, setPromoteError] = useState("");
+
+  const fetchPromoteInfo = useCallback(async (b: string, fromS: string, sec: string) => {
+    try {
+      const params = new URLSearchParams({
+        branch: b,
+        fromSemester: fromS,
+        section: sec,
+      });
+      const res = await fetch(`/api/admin/promote-semester?${params.toString()}`);
+      if (res.ok) {
+        const json = await res.json();
+        const sems: string[] = Array.isArray(json.availableSemesters) ? json.availableSemesters : [];
+        setAvailablePromoteSemesters(sems);
+        if (!fromS && sems.length > 0) {
+          const defaultFrom = sems[sems.length - 1];
+          setPromoteFromSem(defaultFrom);
+          setPromoteToSem(getNextSemester(defaultFrom) || '6th');
+        }
+        setPromotePreviewCount(typeof json.matchingStudents === 'number' ? json.matchingStudents : null);
+      }
+    } catch (e) {
+      console.error('Failed to fetch promote preview:', e);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (showPromoteModal && status === 'authenticated') {
+      fetchPromoteInfo(promoteBranch, promoteFromSem, promoteSection);
+    }
+  }, [showPromoteModal, promoteBranch, promoteFromSem, promoteSection, status, fetchPromoteInfo]);
+
+  useEffect(() => {
+    if (typeof window !== 'undefined' && status === 'authenticated') {
+      const sp = new URLSearchParams(window.location.search);
+      if (sp.get('promote') === '1') {
+        setShowPromoteModal(true);
+      }
+    }
+  }, [status]);
+
+  const handlePromoteSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!promoteFromSem || !promoteToSem) {
+      setPromoteError('Please select both Current Semester and Target Semester.');
+      return;
+    }
+    if (promotePreviewCount === 0) {
+      setPromoteError(`No students match Sem ${promoteFromSem}. Adjust your filters and try again.`);
+      return;
+    }
+    const confirmText = `Promote ${promotePreviewCount ?? 'matching'} student(s) from Sem ${promoteFromSem} to Sem ${promoteToSem}?\n\nExisting questions assigned in Sem ${promoteFromSem} will remain strictly in Sem ${promoteFromSem} and will NOT carry into Sem ${promoteToSem}.`;
+    if (!window.confirm(confirmText)) return;
+
+    setIsPromoting(true);
+    setPromoteError('');
+    setPromoteSuccess('');
+    try {
+      const res = await fetch('/api/admin/promote-semester', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          branch: promoteBranch,
+          fromSemester: promoteFromSem,
+          toSemester: promoteToSem,
+          section: promoteSection,
+          syncPortalCredentials,
+        }),
+      });
+      const resData = await res.json();
+      if (res.ok) {
+        setPromoteSuccess(resData.message || 'Students promoted successfully!');
+        await fetchData();
+        setTimeout(() => {
+          setShowPromoteModal(false);
+        }, 1600);
+      } else {
+        setPromoteError(resData.error || 'Failed to promote students');
+      }
+    } catch (err: any) {
+      setPromoteError(err.message || 'Network error promoting students');
+    } finally {
+      setIsPromoting(false);
+    }
+  };
 
   const handleBatchMentorSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -138,6 +237,7 @@ export default function DataExplorer() {
         limit: "50",
         search,
         branch,
+        semester,
         section
       });
       const res = await fetch(`/api/admin/data?${query.toString()}`);
@@ -154,7 +254,7 @@ export default function DataExplorer() {
     } finally {
       setLoading(false);
     }
-  }, [page, search, branch, section]);
+  }, [page, search, branch, semester, section]);
 
   useEffect(() => {
     if (status === "authenticated") {
@@ -284,6 +384,21 @@ export default function DataExplorer() {
                 </select>
               </div>
 
+              <div style={{ flex: '0 1 160px' }}>
+                <label style={{ display: 'block', marginBottom: '8px', fontSize: '0.85rem', fontWeight: 600 }}>Semester</label>
+                <select 
+                  value={semester}
+                  onChange={e => { setSemester(e.target.value); setPage(1); }}
+                  style={{ width: '100%', padding: '10px', borderRadius: '8px', border: '1px solid var(--surface-border)', background: 'var(--surface)' }}
+                >
+                  <option value="">All Semesters</option>
+                  {STANDARD_SEMESTERS.map(sem => (
+                    <option key={sem} value={sem}>Sem {sem}</option>
+                  ))}
+                  <option value="Graduated">Graduated</option>
+                </select>
+              </div>
+
               <div style={{ flex: '0 1 150px' }}>
                 <label style={{ display: 'block', marginBottom: '8px', fontSize: '0.85rem', fontWeight: 600 }}>Section</label>
                 <select 
@@ -298,7 +413,32 @@ export default function DataExplorer() {
                 </select>
               </div>
 
-              <div style={{ flex: '0 0 auto', display: 'flex', alignItems: 'flex-end' }}>
+              <div style={{ flex: '0 0 auto', display: 'flex', alignItems: 'flex-end', gap: '10px', flexWrap: 'wrap' }}>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPromoteBranch(branch !== 'All Branches' ? branch : '');
+                    setPromoteFromSem(semester || '');
+                    setPromoteToSem(semester ? (getNextSemester(semester) || '') : '');
+                    setPromoteSection(section || '');
+                    setPromoteSuccess('');
+                    setPromoteError('');
+                    setShowPromoteModal(true);
+                  }}
+                  className="btn btn-primary"
+                  style={{
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: '6px',
+                    padding: '10px 14px',
+                    borderRadius: '8px',
+                    fontWeight: 600,
+                    fontSize: '0.85rem',
+                  }}
+                  title="Move students to the next semester while keeping old assigned questions in their original semester"
+                >
+                  <GraduationCap size={16} /> Promote Semester
+                </button>
                 <button
                   type="button"
                   onClick={() => {
@@ -339,7 +479,7 @@ export default function DataExplorer() {
                     <th style={{ padding: '16px', minWidth: '100px' }}>Status</th>
                     <th style={{ padding: '16px', minWidth: '100px' }}>Roll No</th>
                     <th style={{ padding: '16px', minWidth: '200px' }}>Name</th>
-                    <th style={{ padding: '16px', minWidth: '150px' }}>Branch / Sec</th>
+                    <th style={{ padding: '16px', minWidth: '170px' }}>Branch / Sem / Sec</th>
                     <th style={{ padding: '16px', minWidth: '150px' }}>LeetCode ID</th>
                     <th style={{ padding: '16px', minWidth: '120px' }}>Total Solved</th>
                     <th style={{ padding: '16px', minWidth: '150px' }}>Difficulty</th>
@@ -359,7 +499,11 @@ export default function DataExplorer() {
                         <td style={{ padding: '16px' }}><StatusIcon status={student.status} /></td>
                         <td style={{ fontWeight: 600, padding: '16px' }}>{student.rollNumber}</td>
                         <td style={{ fontWeight: 600, color: 'var(--primary)', padding: '16px' }}>{student.name}</td>
-                        <td style={{ padding: '16px' }}>{student.branch || '-'} {student.section ? `(${student.section})` : ''}</td>
+                        <td style={{ padding: '16px' }}>
+                          {[student.branch || '-', student.semester ? `Sem ${student.semester}` : null, student.section ? `Sec ${student.section}` : null]
+                            .filter(Boolean)
+                            .join(' • ')}
+                        </td>
                         <td style={{ padding: '16px' }}>
                           <a href={student.url} target="_blank" rel="noreferrer" onClick={e => e.stopPropagation()} style={{ color: 'var(--primary)', textDecoration: 'none' }}>
                             {student.url.split('/').filter(Boolean).pop()}
@@ -623,6 +767,157 @@ export default function DataExplorer() {
                     style={{ padding: '8px 18px', display: 'inline-flex', alignItems: 'center', gap: '6px' }}
                   >
                     {isSubmittingBatchMentor ? 'Updating...' : 'Update Section Mentor'}
+                  </button>
+                </div>
+              </form>
+            </div>
+          </div>
+        )}
+        {showPromoteModal && (
+          <div style={{ position: 'fixed', top: 0, left: 0, right: 0, bottom: 0, background: 'rgba(0,0,0,0.5)', zIndex: 1000, display: 'flex', alignItems: 'center', justifyContent: 'center', padding: '16px' }}>
+            <div style={{ background: 'var(--surface)', padding: '24px', borderRadius: '12px', width: '100%', maxWidth: '540px', maxHeight: '90vh', overflowY: 'auto', boxShadow: '0 20px 25px -5px rgba(0, 0, 0, 0.2)' }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '16px', borderBottom: '1px solid var(--surface-border)', paddingBottom: '12px' }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                  <GraduationCap size={20} color="var(--primary)" />
+                  <h3 style={{ margin: 0, fontSize: '1.15rem', fontWeight: 600 }}>Promote Students to Next Semester</h3>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setShowPromoteModal(false)}
+                  style={{ background: 'none', border: 'none', color: 'var(--muted)', cursor: 'pointer', padding: 4 }}
+                >
+                  <X size={20} />
+                </button>
+              </div>
+
+              <div style={{ padding: '10px 14px', borderRadius: '8px', background: '#eff6ff', border: '1px solid #bfdbfe', color: '#1e40af', fontSize: '0.82rem', marginBottom: '16px', lineHeight: 1.5 }}>
+                <strong>Safe Semester Transition:</strong> Moving students to the next semester preserves all LeetCode stats, submissions, and mentors. Any questions assigned in the ending semester stay strictly locked in that semester and will <strong>not</strong> appear in the new semester.
+              </div>
+
+              {promoteError && (
+                <div style={{ padding: '10px 14px', borderRadius: '8px', background: '#fef2f2', border: '1px solid #fecaca', color: '#b91c1c', fontSize: '0.85rem', marginBottom: '16px', display: 'flex', alignItems: 'center', gap: '8px' }}>
+                  <AlertCircle size={16} /> {promoteError}
+                </div>
+              )}
+
+              {promoteSuccess && (
+                <div style={{ padding: '10px 14px', borderRadius: '8px', background: '#ecfdf5', border: '1px solid #a7f3d0', color: '#047857', fontSize: '0.85rem', marginBottom: '16px', display: 'flex', alignItems: 'center', gap: '8px' }}>
+                  <CheckCircle2 size={16} /> {promoteSuccess}
+                </div>
+              )}
+
+              <form onSubmit={handlePromoteSubmit} style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
+                <div>
+                  <label style={{ display: 'block', fontSize: '0.85rem', fontWeight: 600, marginBottom: '6px' }}>
+                    Branch / Stream
+                  </label>
+                  <select
+                    value={promoteBranch}
+                    onChange={(e) => setPromoteBranch(e.target.value)}
+                    style={{ width: '100%', padding: '10px', borderRadius: '8px', border: '1px solid var(--surface-border)', background: 'var(--surface)' }}
+                  >
+                    <option value="">All Branches</option>
+                    {availableBranches.map((b) => (
+                      <option key={b} value={b}>{b}</option>
+                    ))}
+                  </select>
+                </div>
+
+                <div>
+                  <label style={{ display: 'block', fontSize: '0.85rem', fontWeight: 600, marginBottom: '6px' }}>
+                    Section (Optional)
+                  </label>
+                  <select
+                    value={promoteSection}
+                    onChange={(e) => setPromoteSection(e.target.value)}
+                    style={{ width: '100%', padding: '10px', borderRadius: '8px', border: '1px solid var(--surface-border)', background: 'var(--surface)' }}
+                  >
+                    <option value="">All Sections</option>
+                    {Array.from({ length: 26 }, (_, i) => String.fromCharCode(65 + i)).map((s) => (
+                      <option key={s} value={s}>Section {s}</option>
+                    ))}
+                  </select>
+                </div>
+
+                <div style={{ display: 'grid', gridTemplateColumns: '1fr auto 1fr', gap: '10px', alignItems: 'end' }}>
+                  <div>
+                    <label style={{ display: 'block', fontSize: '0.85rem', fontWeight: 600, marginBottom: '6px' }}>
+                      From Semester *
+                    </label>
+                    <select
+                      required
+                      value={promoteFromSem}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        setPromoteFromSem(val);
+                        const suggested = getNextSemester(val);
+                        if (suggested) setPromoteToSem(suggested);
+                      }}
+                      style={{ width: '100%', padding: '10px', borderRadius: '8px', border: '1px solid var(--surface-border)', background: 'var(--surface)' }}
+                    >
+                      <option value="">Select Current Sem</option>
+                      {Array.from(new Set([...availablePromoteSemesters, ...STANDARD_SEMESTERS])).map((s) => (
+                        <option key={s} value={s}>Sem {s}</option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div style={{ paddingBottom: '10px', color: 'var(--muted)' }}>
+                    <ArrowRight size={18} />
+                  </div>
+
+                  <div>
+                    <label style={{ display: 'block', fontSize: '0.85rem', fontWeight: 600, marginBottom: '6px' }}>
+                      Move To Semester *
+                    </label>
+                    <select
+                      required
+                      value={promoteToSem}
+                      onChange={(e) => setPromoteToSem(e.target.value)}
+                      style={{ width: '100%', padding: '10px', borderRadius: '8px', border: '1px solid var(--surface-border)', background: 'var(--surface)' }}
+                    >
+                      <option value="">Select Target Sem</option>
+                      {STANDARD_SEMESTERS.map((s) => (
+                        <option key={s} value={s}>Sem {s}</option>
+                      ))}
+                      <option value="Graduated">Graduated</option>
+                    </select>
+                  </div>
+                </div>
+
+                {promoteFromSem && promotePreviewCount !== null && (
+                  <div style={{ padding: '10px 14px', borderRadius: '8px', background: '#f8fafc', border: '1px solid var(--surface-border)', fontSize: '0.84rem', color: '#0f172a' }}>
+                    Matching students ready to promote: <strong>{promotePreviewCount}</strong>
+                  </div>
+                )}
+
+                <label style={{ display: 'flex', alignItems: 'center', gap: '8px', fontSize: '0.84rem', color: 'var(--foreground)', cursor: 'pointer' }}>
+                  <input
+                    type="checkbox"
+                    checked={syncPortalCredentials}
+                    onChange={(e) => setSyncPortalCredentials(e.target.checked)}
+                    style={{ width: '16px', height: '16px', accentColor: 'var(--primary)' }}
+                  />
+                  <span>Also update Student Portal Login semester records (recommended)</span>
+                </label>
+
+                <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '10px', marginTop: '10px', paddingTop: '14px', borderTop: '1px solid var(--surface-border)' }}>
+                  <button
+                    type="button"
+                    onClick={() => setShowPromoteModal(false)}
+                    className="btn"
+                    style={{ padding: '8px 16px' }}
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={isPromoting || promotePreviewCount === 0}
+                    className="btn btn-primary"
+                    style={{ padding: '8px 18px', display: 'inline-flex', alignItems: 'center', gap: '6px' }}
+                  >
+                    <GraduationCap size={16} />
+                    <span>{isPromoting ? 'Promoting...' : 'Promote Students'}</span>
                   </button>
                 </div>
               </form>

@@ -2,6 +2,7 @@ import { NextResponse } from 'next/server';
 import { prisma } from '@/lib/prisma';
 import { getServerSession } from 'next-auth';
 import { authOptions } from '@/lib/auth';
+import { buildSectionWhereCondition, buildSemesterWhereCondition } from '@/lib/semester';
 
 export async function GET(req: Request) {
   try {
@@ -15,23 +16,33 @@ export async function GET(req: Request) {
     const limit = parseInt(searchParams.get('limit') || '50', 10);
     const search = searchParams.get('search') || '';
     const branch = searchParams.get('branch') || '';
+    const semester = searchParams.get('semester') || '';
     const section = searchParams.get('section') || '';
 
     const skip = (page - 1) * limit;
 
-    const where: any = {};
+    const andConditions: any[] = [];
     if (search) {
-      where.OR = [
-        { name: { contains: search, mode: 'insensitive' } },
-        { rollNumber: { contains: search, mode: 'insensitive' } }
-      ];
+      andConditions.push({
+        OR: [
+          { name: { contains: search, mode: 'insensitive' } },
+          { rollNumber: { contains: search, mode: 'insensitive' } }
+        ]
+      });
     }
     if (branch && branch !== 'All Branches') {
-      where.branch = branch;
+      andConditions.push({ branch });
     }
-    if (section) {
-      where.section = section;
+    const semCond = buildSemesterWhereCondition('semester', semester);
+    if (semCond) {
+      andConditions.push(semCond);
     }
+    const secCond = buildSectionWhereCondition('section', section);
+    if (secCond) {
+      andConditions.push(secCond);
+    }
+
+    const where: any = andConditions.length > 0 ? { AND: andConditions } : {};
 
     const [students, total] = await Promise.all([
       prisma.student.findMany({

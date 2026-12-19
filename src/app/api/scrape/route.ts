@@ -9,6 +9,8 @@ import {
 } from '@/lib/scraping/scrapeProfile';
 import { isAssignmentMatch } from '@/lib/scraping/titleNormalizer';
 import { extractUsername } from '@/lib/scraping/urlAllowlist';
+import { isSameSemester, normalizeSemester } from '@/lib/semester';
+import { ensureAssignmentSemesterSchema } from '@/lib/semesterDb';
 import { getServerSession } from 'next-auth';
 import { authOptions } from '@/lib/auth';
 
@@ -84,6 +86,8 @@ export async function POST(req: Request) {
       return NextResponse.json({ error: 'Provide an array of rollNumbers to scrape' }, { status: 400 });
     }
 
+    await ensureAssignmentSemesterSchema();
+
     // Fetch students with assignedUser and pending assignments in a single query
     const students = await prisma.student.findMany({
       where: {
@@ -128,7 +132,16 @@ export async function POST(req: Request) {
           };
         }
 
-        const hasUncheckedNewAssignment = student.assignments.some(
+        const studentCurrentSem = normalizeSemester(student.semester);
+        const activePendingAssignments = student.assignments.filter((pa) => {
+          const assignedSem = normalizeSemester(pa.semester || pa.assignment?.targetSemester);
+          if (studentCurrentSem && assignedSem) {
+            return isSameSemester(assignedSem, studentCurrentSem);
+          }
+          return true;
+        });
+
+        const hasUncheckedNewAssignment = activePendingAssignments.some(
           (pa) => !student.lastScrapedAt || new Date(pa.assignment.createdAt) > new Date(student.lastScrapedAt)
         );
         const likelyNeedsSubmissions =
@@ -257,7 +270,14 @@ export async function POST(req: Request) {
             difficulty: diffMap[sub.titleSlug] || 'Unknown',
           }));
 
-          const pendingAssignments = student.assignments || [];
+          const studentCurrentSem = normalizeSemester(student.semester);
+          const pendingAssignments = (student.assignments || []).filter((pa) => {
+            const assignedSem = normalizeSemester(pa.semester || pa.assignment?.targetSemester);
+            if (studentCurrentSem && assignedSem) {
+              return isSameSemester(assignedSem, studentCurrentSem);
+            }
+            return true;
+          });
           const assignmentUpdates: Promise<any>[] = [];
 
           if (pendingAssignments.length > 0) {

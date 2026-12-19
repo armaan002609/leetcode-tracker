@@ -1,4 +1,6 @@
 import { prisma } from '@/lib/prisma';
+import { isSameSemester, normalizeSemester } from '@/lib/semester';
+import { ensureAssignmentSemesterSchema } from '@/lib/semesterDb';
 
 const ROMAN_TO_ARABIC: Record<string, string> = {
   i: '1',
@@ -174,17 +176,36 @@ export function getQuestionVariants(slug?: string | null, title?: string | null)
  */
 export async function reconcileStudentAssignments(studentId: string): Promise<string[]> {
   try {
-    const pendingAssignments = await prisma.studentAssignment.findMany({
-      where: {
-        studentId,
-        status: 'pending',
-      },
-      include: {
-        assignment: true,
-      },
+    await ensureAssignmentSemesterSchema();
+
+    const [student, pendingAssignments] = await Promise.all([
+      prisma.student.findUnique({
+        where: { id: studentId },
+        select: { id: true, semester: true },
+      }),
+      prisma.studentAssignment.findMany({
+        where: {
+          studentId,
+          status: 'pending',
+        },
+        include: {
+          assignment: true,
+        },
+      }),
+    ]);
+
+    const currentSem = normalizeSemester(student?.semester);
+
+    // Only auto-reconcile assignments belonging to the student's current active semester
+    const activePending = pendingAssignments.filter((pa) => {
+      const assignedSem = normalizeSemester(pa.semester || pa.assignment?.targetSemester);
+      if (currentSem && assignedSem) {
+        return isSameSemester(assignedSem, currentSem);
+      }
+      return true;
     });
 
-    if (pendingAssignments.length === 0) {
+    if (activePending.length === 0) {
       return [];
     }
 
@@ -200,7 +221,7 @@ export async function reconcileStudentAssignments(studentId: string): Promise<st
     const reconciledIds: string[] = [];
     const updates: { id: string; completedAt: Date }[] = [];
 
-    for (const pa of pendingAssignments) {
+    for (const pa of activePending) {
       const match = submissions.find(sub => isAssignmentMatch(pa.assignment, sub));
       if (match) {
         updates.push({
@@ -233,21 +254,41 @@ export async function reconcileStudentAssignments(studentId: string): Promise<st
 }
 
 /**
- * Reconciles all pending assignments across the entire database against existing submissions.
- * Can be called during background maintenance or on-demand from admin dashboard.
+ * Reconciles pending assignments across active semester cohorts against existing submissions.
+ * Past-semester assignments remain archived in their original semester unless targetSemester is explicitly specified.
  */
-export async function reconcileAllAssignments(): Promise<{ checked: number; reconciled: number }> {
+export async function reconcileAllAssignments(targetSemester?: string | null): Promise<{ checked: number; reconciled: number }> {
   try {
+    await ensureAssignmentSemesterSchema();
+
     const pendingAssignments = await prisma.studentAssignment.findMany({
       where: { status: 'pending' },
-      include: { assignment: true },
+      include: {
+        assignment: true,
+        student: {
+          select: { semester: true },
+        },
+      },
     });
 
-    if (pendingAssignments.length === 0) {
+    const normTargetSem = normalizeSemester(targetSemester);
+    const eligiblePending = pendingAssignments.filter((pa) => {
+      const assignedSem = normalizeSemester(pa.semester || pa.assignment?.targetSemester);
+      if (normTargetSem) {
+        return assignedSem ? isSameSemester(assignedSem, normTargetSem) : false;
+      }
+      const studentSem = normalizeSemester(pa.student?.semester);
+      if (studentSem && assignedSem) {
+        return isSameSemester(assignedSem, studentSem);
+      }
+      return true;
+    });
+
+    if (eligiblePending.length === 0) {
       return { checked: 0, reconciled: 0 };
     }
 
-    const studentIdsWithPending = Array.from(new Set(pendingAssignments.map(pa => pa.studentId)));
+    const studentIdsWithPending = Array.from(new Set(eligiblePending.map(pa => pa.studentId)));
 
     const submissions = await prisma.submission.findMany({
       where: {
@@ -266,7 +307,7 @@ export async function reconcileAllAssignments(): Promise<{ checked: number; reco
 
     const updates: { id: string; completedAt: Date }[] = [];
 
-    for (const pa of pendingAssignments) {
+    for (const pa of eligiblePending) {
       const studentSubs = submissionsByStudent.get(pa.studentId);
       if (!studentSubs || studentSubs.length === 0) continue;
 
@@ -298,7 +339,7 @@ export async function reconcileAllAssignments(): Promise<{ checked: number; reco
       }
     }
 
-    return { checked: pendingAssignments.length, reconciled: updates.length };
+    return { checked: eligiblePending.length, reconciled: updates.length };
   } catch (error) {
     console.error('Error during reconcileAllAssignments:', error);
     return { checked: 0, reconciled: 0 };

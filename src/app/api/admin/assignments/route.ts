@@ -1,18 +1,23 @@
 import { NextResponse } from 'next/server';
 import { prisma } from '@/lib/prisma';
-import { getServerSession } from 'next-auth';
 import { getQuestionVariants, isAssignmentMatch } from '@/lib/scraping/titleNormalizer';
+import {
+  buildSectionWhereCondition,
+  buildSemesterWhereCondition,
+  compareSemestersAsc,
+  isSameSemester,
+  normalizeSemester,
+} from '@/lib/semester';
+import { ensureAssignmentSemesterSchema } from '@/lib/semesterDb';
 
 export const dynamic = 'force-dynamic';
 
-// We should use next-auth session to get the admin, but for now we might not have it configured fully.
-// If authOptions is not exported, we'll just fetch a default user or assume the first one.
-// Let's try to find an admin user. If not, fallback to any user for demonstration.
-
 export async function POST(req: Request) {
   try {
+    await ensureAssignmentSemesterSchema();
+
     const body = await req.json();
-    const { url, title, targetBranch, targetSection } = body;
+    const { url, title, targetBranch, targetSemester, targetSection } = body;
 
     if (!url) {
       return NextResponse.json({ error: 'LeetCode URL is required' }, { status: 400 });
@@ -29,35 +34,51 @@ export async function POST(req: Request) {
 
     // Find assignedBy user (admin)
     const adminUser = await prisma.user.findFirst({ where: { role: 'admin' } }) || await prisma.user.findFirst();
-    
+
     if (!adminUser) {
       return NextResponse.json({ error: 'No admin user found to assign this question' }, { status: 500 });
     }
+
+    const normTargetSem = normalizeSemester(targetSemester);
+    const trimmedBranch = targetBranch && String(targetBranch).trim() !== '' ? String(targetBranch).trim() : null;
+    const trimmedSection = targetSection && String(targetSection).trim() !== '' ? String(targetSection).trim() : null;
 
     // Create Assignment
     const assignment = await prisma.assignment.create({
       data: {
         titleSlug,
         title: title || titleSlug,
-        targetBranch: targetBranch || null,
-        targetSection: targetSection || null,
+        targetBranch: trimmedBranch,
+        targetSemester: normTargetSem,
+        targetSection: trimmedSection,
         assignedById: adminUser.id,
       }
     });
 
-    // Find Target Students
-    const filter: any = {};
-    if (targetBranch) filter.branch = targetBranch;
-    if (targetSection) filter.section = targetSection;
+    // Find Target Students matching branch, semester, and section
+    const andConditions: any[] = [];
+    if (trimmedBranch) {
+      andConditions.push({ branch: { equals: trimmedBranch, mode: 'insensitive' as const } });
+    }
+    const semCond = buildSemesterWhereCondition('semester', normTargetSem);
+    if (semCond) {
+      andConditions.push(semCond);
+    }
+    const secCond = buildSectionWhereCondition('section', trimmedSection);
+    if (secCond) {
+      andConditions.push(secCond);
+    }
 
-    const students = await prisma.student.findMany({ where: filter });
+    const students = await prisma.student.findMany({
+      where: andConditions.length > 0 ? { AND: andConditions } : {},
+    });
 
-    // Create StudentAssignments
+    // Create StudentAssignments stamped with the assignment semester
     if (students.length > 0) {
       // Pre-check if any of these students have ALREADY completed the question
       const variants = getQuestionVariants(titleSlug, title || titleSlug);
       const studentIds = students.map(s => s.id);
-      
+
       const existingSubmissions = await prisma.submission.findMany({
         where: {
           studentId: { in: studentIds },
@@ -67,8 +88,8 @@ export async function POST(req: Request) {
           ]
         }
       });
-      
-      const submissionMap = new Map();
+
+      const submissionMap = new Map<string, Date>();
       existingSubmissions.forEach(sub => {
         if (isAssignmentMatch(assignment, sub)) {
           if (!submissionMap.has(sub.studentId)) {
@@ -79,9 +100,11 @@ export async function POST(req: Request) {
 
       const studentAssignmentsData = students.map(student => {
         const completedAt = submissionMap.get(student.id);
+        const assignedSemester = normTargetSem || normalizeSemester(student.semester) || null;
         return {
           studentId: student.id,
           assignmentId: assignment.id,
+          semester: assignedSemester,
           status: completedAt ? 'completed' : 'pending',
           completedAt: completedAt || null
         };
@@ -93,8 +116,8 @@ export async function POST(req: Request) {
       });
     }
 
-    return NextResponse.json({ 
-      message: 'Assignment created successfully', 
+    return NextResponse.json({
+      message: 'Assignment created successfully',
       assignment,
       studentsAssigned: students.length
     });
@@ -107,7 +130,12 @@ export async function POST(req: Request) {
 
 export async function GET(req: Request) {
   try {
-    const [assignments, completedCounts] = await Promise.all([
+    await ensureAssignmentSemesterSchema();
+
+    const { searchParams } = new URL(req.url);
+    const semesterFilter = normalizeSemester(searchParams.get('semester'));
+
+    const [assignments, completedCounts, semesterGroups] = await Promise.all([
       prisma.assignment.findMany({
         include: {
           assignedBy: {
@@ -123,6 +151,10 @@ export async function GET(req: Request) {
         by: ['assignmentId'],
         where: { status: 'completed' },
         _count: { _all: true }
+      }),
+      prisma.studentAssignment.groupBy({
+        by: ['assignmentId', 'semester'],
+        where: { semester: { not: null } },
       })
     ]);
 
@@ -131,11 +163,39 @@ export async function GET(req: Request) {
       countMap.set(c.assignmentId, c._count._all);
     }
 
-    const enrichedAssignments = assignments.map((assignment) => ({
-      ...assignment,
-      completedCount: countMap.get(assignment.id) || 0,
-      totalAssigned: assignment._count.studentAssignments
-    }));
+    const semMap = new Map<string, Set<string>>();
+    for (const sg of semesterGroups) {
+      const norm = normalizeSemester(sg.semester);
+      if (!norm) continue;
+      if (!semMap.has(sg.assignmentId)) semMap.set(sg.assignmentId, new Set<string>());
+      semMap.get(sg.assignmentId)!.add(norm);
+    }
+
+    let enrichedAssignments = assignments.map((assignment) => {
+      const rowSemesters = new Set<string>();
+      const targetSemNorm = normalizeSemester(assignment.targetSemester);
+      if (targetSemNorm) rowSemesters.add(targetSemNorm);
+      const saSems = semMap.get(assignment.id);
+      if (saSems) {
+        saSems.forEach(s => rowSemesters.add(s));
+      }
+      const semestersList = Array.from(rowSemesters).sort(compareSemestersAsc);
+
+      return {
+        ...assignment,
+        targetSemester: targetSemNorm || (semestersList.length === 1 ? semestersList[0] : null),
+        semesters: semestersList,
+        completedCount: countMap.get(assignment.id) || 0,
+        totalAssigned: assignment._count.studentAssignments
+      };
+    });
+
+    if (semesterFilter) {
+      enrichedAssignments = enrichedAssignments.filter((a) =>
+        a.semesters.some((s) => isSameSemester(s, semesterFilter)) ||
+        (a.targetSemester && isSameSemester(a.targetSemester, semesterFilter))
+      );
+    }
 
     return NextResponse.json(enrichedAssignments);
   } catch (error: any) {

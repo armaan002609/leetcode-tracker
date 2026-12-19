@@ -13,6 +13,7 @@ import Link from "next/link";
 import { useSession, signOut } from "next-auth/react";
 import { useRouter } from "next/navigation";
 import DashboardCharts from "@/components/DashboardCharts";
+import { compareSemestersDesc, isSameSemester, normalizeSemester } from "@/lib/semester";
 
 const StatusIcon = ({ status }: { status: string }) => {
   switch (status) {
@@ -56,6 +57,7 @@ export default function DashboardView({ isDemo = false }: { isDemo?: boolean }) 
   const [assignedQuestions, setAssignedQuestions] = useState<any[]>([]);
   const [isLoadingAssignments, setIsLoadingAssignments] = useState(false);
   const [assignmentStatusFilter, setAssignmentStatusFilter] = useState<'all' | 'pending' | 'completed'>('all');
+  const [modalAssignmentSemester, setModalAssignmentSemester] = useState<string>('all');
 
   // Assignment states
   const [selectedStudents, setSelectedStudents] = useState<string[]>([]);
@@ -523,18 +525,44 @@ export default function DashboardView({ isDemo = false }: { isDemo?: boolean }) 
 
   const selectedStudent = useMemo(() => rows.find(r => r.id === selectedStudentId), [rows, selectedStudentId]);
 
-  const pendingAssignedCount = useMemo(() => assignedQuestions.filter((qa: any) => qa.status === 'pending').length, [assignedQuestions]);
-  const completedAssignedCount = useMemo(() => assignedQuestions.filter((qa: any) => qa.status === 'completed').length, [assignedQuestions]);
+  const modalStudentCurrentSem = useMemo(
+    () => normalizeSemester(selectedStudent?.semester),
+    [selectedStudent?.semester]
+  );
+
+  const modalAvailableSemesters = useMemo(() => {
+    const semSet = new Set<string>();
+    if (modalStudentCurrentSem) semSet.add(modalStudentCurrentSem);
+    for (const qa of assignedQuestions) {
+      const s = normalizeSemester(qa.semester || qa.assignment?.targetSemester);
+      if (s) semSet.add(s);
+    }
+    return Array.from(semSet).sort(compareSemestersDesc);
+  }, [assignedQuestions, modalStudentCurrentSem]);
+
+  const modalCohortAssignments = useMemo(() => {
+    if (modalAssignmentSemester === 'all') return assignedQuestions;
+    return assignedQuestions.filter((qa: any) => {
+      const qaSem = normalizeSemester(qa.semester || qa.assignment?.targetSemester);
+      if (!qaSem) return modalStudentCurrentSem ? isSameSemester(modalAssignmentSemester, modalStudentCurrentSem) : true;
+      return isSameSemester(qaSem, modalAssignmentSemester);
+    });
+  }, [assignedQuestions, modalAssignmentSemester, modalStudentCurrentSem]);
+
+  const pendingAssignedCount = useMemo(() => modalCohortAssignments.filter((qa: any) => qa.status === 'pending').length, [modalCohortAssignments]);
+  const completedAssignedCount = useMemo(() => modalCohortAssignments.filter((qa: any) => qa.status === 'completed').length, [modalCohortAssignments]);
 
   const filteredAssignedQuestions = useMemo(() => {
-    if (assignmentStatusFilter === 'pending') return assignedQuestions.filter((qa: any) => qa.status === 'pending');
-    if (assignmentStatusFilter === 'completed') return assignedQuestions.filter((qa: any) => qa.status === 'completed');
-    return assignedQuestions;
-  }, [assignedQuestions, assignmentStatusFilter]);
+    if (assignmentStatusFilter === 'pending') return modalCohortAssignments.filter((qa: any) => qa.status === 'pending');
+    if (assignmentStatusFilter === 'completed') return modalCohortAssignments.filter((qa: any) => qa.status === 'completed');
+    return modalCohortAssignments;
+  }, [modalCohortAssignments, assignmentStatusFilter]);
 
   useEffect(() => {
     if (selectedStudent) {
       setAssignmentStatusFilter('all');
+      const currentSem = normalizeSemester(selectedStudent.semester);
+      setModalAssignmentSemester(currentSem || 'all');
       setIsLoadingSubmissions(true);
       fetch(`/api/students/${selectedStudent.id}/submissions`)
         .then(r => r.json())
@@ -549,7 +577,7 @@ export default function DashboardView({ isDemo = false }: { isDemo?: boolean }) 
         .finally(() => setIsLoadingSubmissions(false));
         
       setIsLoadingAssignments(true);
-      fetch(`/api/students/${selectedStudent.id}/assignments`)
+      fetch(`/api/students/${selectedStudent.id}/assignments?semester=all`)
         .then(r => r.json())
         .then(data => {
           if (Array.isArray(data)) setAssignedQuestions(data);
@@ -1686,11 +1714,40 @@ export default function DashboardView({ isDemo = false }: { isDemo?: boolean }) 
 
                 <div className="dashboard-card" style={{ margin: '0 0 24px 0' }}>
                   <div className="card-header" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '10px' }}>
-                    <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
                       <h3 className="card-title" style={{ margin: 0 }}>Assigned Questions</h3>
                       <span style={{ fontSize: '0.78rem', color: 'var(--muted)', background: 'var(--muted-background)', padding: '2px 8px', borderRadius: '12px', fontWeight: 600 }}>
-                        {filteredAssignedQuestions.length} of {assignedQuestions.length}
+                        {filteredAssignedQuestions.length} of {modalCohortAssignments.length}
                       </span>
+                      {modalAvailableSemesters.length > 0 && (
+                        <select
+                          aria-label="Filter assigned questions by semester"
+                          value={modalAssignmentSemester}
+                          onChange={(e) => {
+                            setModalAssignmentSemester(e.target.value);
+                            setAssignmentStatusFilter('all');
+                          }}
+                          style={{
+                            padding: '3px 8px',
+                            fontSize: '0.76rem',
+                            fontWeight: 600,
+                            borderRadius: '6px',
+                            border: '1px solid var(--surface-border)',
+                            background: 'white',
+                            color: 'var(--foreground)',
+                            cursor: 'pointer',
+                          }}
+                        >
+                          {modalAvailableSemesters.map((sem) => (
+                            <option key={sem} value={sem}>
+                              Sem {sem} {modalStudentCurrentSem && isSameSemester(sem, modalStudentCurrentSem) ? '(Current)' : '(Archived)'}
+                            </option>
+                          ))}
+                          {modalAvailableSemesters.length > 1 && (
+                            <option value="all">All Semesters ({assignedQuestions.length})</option>
+                          )}
+                        </select>
+                      )}
                     </div>
 
                     {/* Filter Segmented Control */}
@@ -1711,7 +1768,7 @@ export default function DashboardView({ isDemo = false }: { isDemo?: boolean }) 
                           transition: 'all 0.15s ease'
                         }}
                       >
-                        All ({assignedQuestions.length})
+                        All ({modalCohortAssignments.length})
                       </button>
                       <button
                         type="button"
@@ -1757,8 +1814,12 @@ export default function DashboardView({ isDemo = false }: { isDemo?: boolean }) 
                       <div className="skeleton-row" style={{ width: '80%', marginBottom: '12px' }}></div>
                       <div className="skeleton-row" style={{ width: '90%' }}></div>
                     </div>
-                  ) : assignedQuestions.length === 0 ? (
-                    <div className="p-8 text-center text-muted">No questions assigned to this student.</div>
+                  ) : modalCohortAssignments.length === 0 ? (
+                    <div className="p-8 text-center text-muted">
+                      {modalAssignmentSemester !== 'all'
+                        ? `No questions assigned in Sem ${modalAssignmentSemester} yet.`
+                        : 'No questions assigned to this student.'}
+                    </div>
                   ) : filteredAssignedQuestions.length === 0 ? (
                     <div className="p-8 text-center text-muted">
                       No {assignmentStatusFilter} questions found for this student.
