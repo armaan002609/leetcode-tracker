@@ -2,9 +2,7 @@ import { NextResponse } from 'next/server';
 import crypto from 'crypto';
 import { prisma } from '@/lib/prisma';
 import { Prisma } from '@prisma/client';
-import { getServerSession } from 'next-auth';
-import { authOptions } from '@/lib/auth';
-import { isPortalUploadUnlocked } from '@/lib/portalLock';
+import { requireUnlockedAdmin } from '@/lib/portalLock';
 import {
   ensureStudentCredentialTable,
   findMatchingStudentId,
@@ -21,26 +19,6 @@ interface CredentialRecordInput {
   semester?: string;
   section?: string;
   labBatch?: string;
-}
-
-async function requireUnlockedAdmin() {
-  const session = await getServerSession(authOptions);
-  if (!session || (session.user as any).role !== 'admin') {
-    return NextResponse.json(
-      { error: 'Unauthorized. Admin privileges required.' },
-      { status: 401 }
-    );
-  }
-
-  const unlocked = await isPortalUploadUnlocked();
-  if (!unlocked) {
-    return NextResponse.json(
-      { error: 'This section is locked. Please unlock with the lock password first.', locked: true },
-      { status: 403 }
-    );
-  }
-
-  return null;
 }
 
 export async function GET(req: Request) {
@@ -130,6 +108,7 @@ export async function GET(req: Request) {
       loggedInCount,
       neverLoggedInCount,
       totalStudents,
+      totalLoginLogsCount,
       credentials,
       rawStreams,
       rawSemesters,
@@ -144,6 +123,7 @@ export async function GET(req: Request) {
       prisma.studentCredential.count({ where: { ...baseWhere, lastLoginAt: { not: null } } }),
       prisma.studentCredential.count({ where: { ...baseWhere, lastLoginAt: null } }),
       prisma.student.count(),
+      prisma.studentLoginLog.count(),
       prisma.studentCredential.findMany({
         where,
         take: 500,
@@ -207,6 +187,7 @@ export async function GET(req: Request) {
       loggedInCount,
       neverLoggedInCount: totalCredentials - loggedInCount,
       totalStudents,
+      totalLoginLogsCount,
       uniqueStreams,
       uniqueSemesters,
       uniqueSections,

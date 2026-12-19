@@ -1,5 +1,8 @@
 import crypto from 'crypto';
 import { cookies } from 'next/headers';
+import { NextResponse } from 'next/server';
+import { getServerSession } from 'next-auth';
+import { authOptions } from '@/lib/auth';
 
 export const PORTAL_UNLOCK_COOKIE = 'student_portal_unlock';
 const UNLOCK_TTL_SECONDS = 2 * 60 * 60; // 2 hours
@@ -72,6 +75,26 @@ export async function isPortalUploadUnlocked(): Promise<boolean> {
   const cookieStore = await cookies();
   const token = cookieStore.get(PORTAL_UNLOCK_COOKIE)?.value;
   return verifyPortalUnlockToken(token);
+}
+
+export async function requireUnlockedAdmin(): Promise<NextResponse | null> {
+  const session = await getServerSession(authOptions);
+  if (!session || (session.user as any).role !== 'admin') {
+    return NextResponse.json(
+      { error: 'Unauthorized. Admin privileges required.' },
+      { status: 401 }
+    );
+  }
+
+  const unlocked = await isPortalUploadUnlocked();
+  if (!unlocked) {
+    return NextResponse.json(
+      { error: 'This section is locked. Please unlock with the lock password first.', locked: true },
+      { status: 403 }
+    );
+  }
+
+  return null;
 }
 
 export function getUnlockCookieOptions() {

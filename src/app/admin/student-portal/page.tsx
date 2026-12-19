@@ -21,6 +21,8 @@ import {
   Clock,
   Filter,
   CheckSquare,
+  History,
+  X,
 } from "lucide-react";
 import Link from "next/link";
 import { useSession } from "next-auth/react";
@@ -61,8 +63,22 @@ export default function StudentPortalAccessAdminPage() {
     loggedInCount: 0,
     neverLoggedInCount: 0,
     totalStudents: 0,
+    totalLoginLogsCount: 0,
   });
   const [credentials, setCredentials] = useState<any[]>([]);
+  const [sectionView, setSectionView] = useState<"credentials" | "logs">("credentials");
+  const [loginLogs, setLoginLogs] = useState<any[]>([]);
+  const [loadingLogs, setLoadingLogs] = useState(false);
+  const [logsMeta, setLogsMeta] = useState({
+    totalLogs: 0,
+    overallTotalLogs: 0,
+    uniqueStudentsLoggedIn: 0,
+  });
+  const [logFromDate, setLogFromDate] = useState("");
+  const [logToDate, setLogToDate] = useState("");
+  const [studentLogsModalCred, setStudentLogsModalCred] = useState<any>(null);
+  const [studentModalLogs, setStudentModalLogs] = useState<any[]>([]);
+  const [loadingStudentModalLogs, setLoadingStudentModalLogs] = useState(false);
   const [loadingList, setLoadingList] = useState(false);
   const [searchTerm, setSearchTerm] = useState("");
   const [filterType, setFilterType] = useState<"all" | "logged_in" | "never_logged_in" | "unlocked" | "locked" | "linked" | "unlinked">("all");
@@ -118,6 +134,12 @@ export default function StudentPortalAccessAdminPage() {
       fetchCredentials();
     }
   }, [unlocked, filterType, filterBranch, filterSemester, filterSection]);
+
+  useEffect(() => {
+    if (unlocked && sectionView === "logs") {
+      fetchLoginLogs();
+    }
+  }, [unlocked, sectionView, filterBranch, filterSemester, filterSection, logFromDate, logToDate]);
 
   const checkLockStatus = async () => {
     setCheckingLock(true);
@@ -200,6 +222,7 @@ export default function StudentPortalAccessAdminPage() {
           loggedInCount: data.loggedInCount ?? 0,
           neverLoggedInCount: data.neverLoggedInCount ?? 0,
           totalStudents: data.totalStudents,
+          totalLoginLogsCount: data.totalLoginLogsCount ?? 0,
         });
         setCredentials(data.credentials || []);
         setSelectedIds([]);
@@ -218,6 +241,122 @@ export default function StudentPortalAccessAdminPage() {
     } finally {
       setLoadingList(false);
     }
+  };
+
+  const fetchLoginLogs = async (searchOverride?: string) => {
+    setLoadingLogs(true);
+    try {
+      const q = searchOverride !== undefined ? searchOverride : searchTerm;
+      const params = new URLSearchParams({
+        search: q,
+        branch: filterBranch,
+        semester: filterSemester,
+        section: filterSection,
+        ...(logFromDate ? { fromDate: logFromDate } : {}),
+        ...(logToDate ? { toDate: logToDate } : {}),
+      });
+      const res = await fetch(`/api/admin/student-credentials/logs?${params.toString()}`);
+      if (res.status === 403) {
+        setUnlocked(false);
+        return;
+      }
+      if (res.ok) {
+        const data = await res.json();
+        setLoginLogs(data.logs || []);
+        setLogsMeta({
+          totalLogs: data.totalLogs ?? 0,
+          overallTotalLogs: data.overallTotalLogs ?? 0,
+          uniqueStudentsLoggedIn: data.uniqueStudentsLoggedIn ?? 0,
+        });
+        if (typeof data.overallTotalLogs === "number") {
+          setStats((prev) => ({ ...prev, totalLoginLogsCount: data.overallTotalLogs }));
+        }
+      }
+    } catch (e) {
+      console.error(e);
+    } finally {
+      setLoadingLogs(false);
+    }
+  };
+
+  const openStudentLogsModal = async (cred: any) => {
+    setStudentLogsModalCred(cred);
+    setStudentModalLogs([]);
+    setLoadingStudentModalLogs(true);
+    try {
+      const res = await fetch(`/api/admin/student-credentials/logs?credentialId=${encodeURIComponent(cred.id)}`);
+      if (res.status === 403) {
+        setUnlocked(false);
+        setStudentLogsModalCred(null);
+        return;
+      }
+      if (res.ok) {
+        const data = await res.json();
+        setStudentModalLogs(data.logs || []);
+      }
+    } catch (e) {
+      console.error(e);
+    } finally {
+      setLoadingStudentModalLogs(false);
+    }
+  };
+
+  const buildLogsCsvUrl = (credentialIdOverride?: string) => {
+    if (credentialIdOverride) {
+      return `/api/admin/student-credentials/logs?format=csv&credentialId=${encodeURIComponent(credentialIdOverride)}`;
+    }
+    const params = new URLSearchParams({
+      format: "csv",
+      search: searchTerm,
+      branch: filterBranch,
+      semester: filterSemester,
+      section: filterSection,
+      ...(logFromDate ? { fromDate: logFromDate } : {}),
+      ...(logToDate ? { toDate: logToDate } : {}),
+    });
+    return `/api/admin/student-credentials/logs?${params.toString()}`;
+  };
+
+  const formatIstTime = (iso: string) => {
+    try {
+      return new Intl.DateTimeFormat("en-IN", {
+        timeZone: "Asia/Kolkata",
+        day: "2-digit",
+        month: "short",
+        year: "numeric",
+        hour: "2-digit",
+        minute: "2-digit",
+        second: "2-digit",
+        hour12: true,
+      }).format(new Date(iso));
+    } catch {
+      return "—";
+    }
+  };
+
+  const formatDeviceSummary = (ua: string | null) => {
+    if (!ua) return "—";
+    const browser = ua.includes("Edg")
+      ? "Edge"
+      : ua.includes("Chrome")
+        ? "Chrome"
+        : ua.includes("Firefox")
+          ? "Firefox"
+          : ua.includes("Safari")
+            ? "Safari"
+            : "Browser";
+    const os = ua.includes("Android")
+      ? "Android"
+      : ua.includes("iPhone") || ua.includes("iPad")
+        ? "iOS"
+        : ua.includes("Windows")
+          ? "Windows"
+          : ua.includes("Mac OS")
+            ? "macOS"
+            : ua.includes("Linux")
+              ? "Linux"
+              : "Device";
+    return `${browser} • ${os}`;
   };
 
   const handleToggleIndividualLock = async (cred: any) => {
@@ -858,7 +997,17 @@ export default function StudentPortalAccessAdminPage() {
                   Upload Roll No (Username) and Enrollment No (Password) sheets so students can log in at <code>/login</code> and view their own LeetCode question progress.
                 </p>
               </div>
-              <div className="hero-right-actions">
+              <div className="hero-right-actions" style={{ display: "flex", gap: "10px", flexWrap: "wrap" }}>
+                <a
+                  href="/api/admin/student-credentials/logs?format=csv"
+                  download
+                  className="btn btn-outline hero-action-btn"
+                  style={{ textDecoration: "none" }}
+                  title="Download complete history of all recorded student logins as CSV"
+                >
+                  <Download size={15} />
+                  <span>Download Login Logs CSV ({stats.totalLoginLogsCount})</span>
+                </a>
                 <button
                   type="button"
                   onClick={handleRelinkStudents}
@@ -1196,11 +1345,81 @@ export default function StudentPortalAccessAdminPage() {
               </div>
             </div>
 
-            {/* Credentials Table */}
+            {/* Credentials & Login Logs Card */}
             <div className="dashboard-card">
+              <div style={{ padding: "14px 20px 0 20px", borderBottom: "1px solid var(--surface-border)", display: "flex", gap: "20px", flexWrap: "wrap", alignItems: "center", justifyContent: "space-between" }}>
+                <div style={{ display: "flex", gap: "20px", flexWrap: "wrap" }}>
+                  <button
+                    type="button"
+                    onClick={() => setSectionView("credentials")}
+                    style={{
+                      paddingBottom: "12px",
+                      fontWeight: 700,
+                      fontSize: "0.92rem",
+                      cursor: "pointer",
+                      background: "none",
+                      border: "none",
+                      borderBottom: sectionView === "credentials" ? "2.5px solid var(--primary)" : "2.5px solid transparent",
+                      color: sectionView === "credentials" ? "var(--primary)" : "var(--muted)",
+                      display: "inline-flex",
+                      alignItems: "center",
+                      gap: "7px",
+                    }}
+                  >
+                    <KeyRound size={15} />
+                    <span>Student Logins ({stats.totalCredentials})</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setSectionView("logs")}
+                    style={{
+                      paddingBottom: "12px",
+                      fontWeight: 700,
+                      fontSize: "0.92rem",
+                      cursor: "pointer",
+                      background: "none",
+                      border: "none",
+                      borderBottom: sectionView === "logs" ? "2.5px solid var(--primary)" : "2.5px solid transparent",
+                      color: sectionView === "logs" ? "var(--primary)" : "var(--muted)",
+                      display: "inline-flex",
+                      alignItems: "center",
+                      gap: "7px",
+                    }}
+                  >
+                    <History size={15} />
+                    <span>All Login Logs ({stats.totalLoginLogsCount})</span>
+                  </button>
+                </div>
+
+                {sectionView === "logs" && (
+                  <div style={{ display: "flex", alignItems: "center", gap: "8px", paddingBottom: "10px" }}>
+                    <button
+                      type="button"
+                      onClick={() => fetchLoginLogs()}
+                      disabled={loadingLogs}
+                      className="btn btn-outline"
+                      style={{ display: "inline-flex", alignItems: "center", gap: "5px", padding: "5px 10px", fontSize: "0.78rem" }}
+                    >
+                      <RefreshCw size={13} className={loadingLogs ? "animate-spin" : ""} /> Refresh
+                    </button>
+                    <a
+                      href={buildLogsCsvUrl()}
+                      download
+                      className="btn btn-primary"
+                      style={{ textDecoration: "none", display: "inline-flex", alignItems: "center", gap: "6px", padding: "6px 12px", fontSize: "0.8rem" }}
+                    >
+                      <Download size={14} /> Download Logs CSV ({logsMeta.totalLogs})
+                    </a>
+                  </div>
+                )}
+              </div>
+
               <div className="card-header" style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "12px" }}>
                 <div style={{ display: "flex", alignItems: "center", gap: "10px", flexWrap: "wrap" }}>
-                  <h3 className="card-title" style={{ margin: 0 }}>Uploaded Student Logins</h3>
+                  <h3 className="card-title" style={{ margin: 0 }}>
+                    {sectionView === "credentials" ? "Uploaded Student Logins" : "Student Login Audit Logs"}
+                  </h3>
+                  {sectionView === "credentials" ? (
                   <div style={{ display: "flex", gap: "6px", flexWrap: "wrap", alignItems: "center" }}>
                     <button
                       type="button"
@@ -1284,10 +1503,15 @@ export default function StudentPortalAccessAdminPage() {
                       Unlinked ({stats.unlinkedCount})
                     </button>
                   </div>
+                  ) : (
+                    <span style={{ fontSize: "0.82rem", color: "var(--muted)" }}>
+                      {logsMeta.totalLogs} login event{logsMeta.totalLogs === 1 ? "" : "s"} &bull; {logsMeta.uniqueStudentsLoggedIn} student{logsMeta.uniqueStudentsLoggedIn === 1 ? "" : "s"}
+                    </span>
+                  )}
                 </div>
 
                 <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
-                  {stats.totalCredentials > 0 && (
+                  {sectionView === "credentials" && stats.totalCredentials > 0 && (
                     <>
                       <button
                         type="button"
@@ -1361,7 +1585,11 @@ export default function StudentPortalAccessAdminPage() {
                   <form
                     onSubmit={(e) => {
                       e.preventDefault();
-                      fetchCredentials(searchTerm);
+                      if (sectionView === "logs") {
+                        fetchLoginLogs(searchTerm);
+                      } else {
+                        fetchCredentials(searchTerm);
+                      }
                     }}
                     style={{ display: "flex", gap: "8px" }}
                   >
@@ -1442,7 +1670,7 @@ export default function StudentPortalAccessAdminPage() {
                     </select>
                   </div>
 
-                  {(filterBranch !== "all" || filterSemester !== "all" || filterSection !== "all" || searchTerm || filterType !== "all") && (
+                  {(filterBranch !== "all" || filterSemester !== "all" || filterSection !== "all" || searchTerm || filterType !== "all" || logFromDate || logToDate) && (
                     <button
                       type="button"
                       onClick={() => {
@@ -1451,6 +1679,8 @@ export default function StudentPortalAccessAdminPage() {
                         setFilterSection("all");
                         setSearchTerm("");
                         setFilterType("all");
+                        setLogFromDate("");
+                        setLogToDate("");
                       }}
                       className="btn btn-outline"
                       style={{ padding: "4px 8px", fontSize: "0.75rem", color: "var(--muted)", height: "fit-content" }}
@@ -1458,10 +1688,37 @@ export default function StudentPortalAccessAdminPage() {
                       Reset All Filters
                     </button>
                   )}
+
+                  {sectionView === "logs" && (
+                    <>
+                      <div style={{ display: "flex", alignItems: "center", gap: "6px" }}>
+                        <label style={{ fontSize: "0.78rem", fontWeight: 600, color: "var(--muted)" }}>From:</label>
+                        <input
+                          type="date"
+                          value={logFromDate}
+                          onChange={(e) => setLogFromDate(e.target.value)}
+                          style={{ padding: "4px 8px", borderRadius: "6px", border: "1px solid var(--surface-border)", fontSize: "0.8rem", background: "var(--surface)" }}
+                        />
+                      </div>
+                      <div style={{ display: "flex", alignItems: "center", gap: "6px" }}>
+                        <label style={{ fontSize: "0.78rem", fontWeight: 600, color: "var(--muted)" }}>To:</label>
+                        <input
+                          type="date"
+                          value={logToDate}
+                          onChange={(e) => setLogToDate(e.target.value)}
+                          style={{ padding: "4px 8px", borderRadius: "6px", border: "1px solid var(--surface-border)", fontSize: "0.8rem", background: "var(--surface)" }}
+                        />
+                      </div>
+                    </>
+                  )}
                 </div>
 
                 <div style={{ fontSize: "0.8rem", color: "var(--muted)" }}>
-                  Showing <strong style={{ color: "var(--foreground)" }}>{credentials.length}</strong> records (Total matched: {stats.totalCredentials})
+                  {sectionView === "credentials" ? (
+                    <>Showing <strong style={{ color: "var(--foreground)" }}>{credentials.length}</strong> records (Total matched: {stats.totalCredentials})</>
+                  ) : (
+                    <>Showing <strong style={{ color: "var(--foreground)" }}>{loginLogs.length}</strong> of {logsMeta.totalLogs} log entries</>
+                  )}
                 </div>
               </div>
 
@@ -1492,7 +1749,65 @@ export default function StudentPortalAccessAdminPage() {
               )}
 
               <div className="card-body" style={{ padding: 0 }}>
-                {loadingList ? (
+                {sectionView === "logs" ? (
+                  loadingLogs ? (
+                    <div style={{ padding: "32px", textAlign: "center", color: "var(--muted)" }}>
+                      <RefreshCw size={20} className="animate-spin" style={{ margin: "0 auto 8px" }} />
+                      <div>Loading login logs...</div>
+                    </div>
+                  ) : loginLogs.length === 0 ? (
+                    <div style={{ padding: "36px 24px", textAlign: "center", color: "var(--muted)" }}>
+                      <History size={28} style={{ margin: "0 auto 8px", opacity: 0.45 }} />
+                      <div style={{ fontWeight: 600, color: "var(--foreground)", marginBottom: "4px" }}>
+                        No detailed login logs recorded yet for this filter
+                      </div>
+                      <div style={{ fontSize: "0.84rem" }}>
+                        Every student sign-in is logged here automatically with timestamp, IP address, and browser/device.
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="data-table-wrapper" style={{ maxHeight: "500px", overflowY: "auto" }}>
+                      <table className="data-table">
+                        <thead>
+                          <tr>
+                            <th style={{ padding: "10px 14px", width: "44px" }}>#</th>
+                            <th style={{ padding: "10px 14px" }}>Logged In At (IST)</th>
+                            <th style={{ padding: "10px 14px" }}>Roll No (Username)</th>
+                            <th style={{ padding: "10px 14px" }}>Enrollment No</th>
+                            <th style={{ padding: "10px 14px" }}>Student Name</th>
+                            <th style={{ padding: "10px 14px" }}>Stream / Sem / Sec</th>
+                            <th style={{ padding: "10px 14px" }}>IP Address</th>
+                            <th style={{ padding: "10px 14px" }}>Device / Browser</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {loginLogs.map((log, idx) => (
+                            <tr key={log.id}>
+                              <td style={{ padding: "10px 14px", color: "var(--muted)", fontSize: "0.8rem" }}>{idx + 1}</td>
+                              <td style={{ padding: "10px 14px", whiteSpace: "nowrap", fontSize: "0.82rem", fontWeight: 600 }}>
+                                {formatIstTime(log.loggedInAt)}
+                              </td>
+                              <td style={{ padding: "10px 14px", fontWeight: 600 }}>{log.portalUsername}</td>
+                              <td style={{ padding: "10px 14px", fontFamily: "monospace", color: "var(--muted)" }}>{log.enrollmentNo}</td>
+                              <td style={{ padding: "10px 14px" }}>{log.studentName || "—"}</td>
+                              <td style={{ padding: "10px 14px", fontSize: "0.82rem", color: "var(--muted)" }}>
+                                {[log.stream, log.semester ? `Sem ${log.semester}` : null, log.section ? `Sec ${log.section}` : null, log.labBatch]
+                                  .filter(Boolean)
+                                  .join(" • ") || "—"}
+                              </td>
+                              <td style={{ padding: "10px 14px", fontFamily: "monospace", fontSize: "0.8rem", color: "var(--muted)" }}>
+                                {log.ipAddress || "—"}
+                              </td>
+                              <td style={{ padding: "10px 14px", fontSize: "0.8rem", color: "var(--muted)" }} title={log.userAgent || ""}>
+                                {formatDeviceSummary(log.userAgent)}
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  )
+                ) : loadingList ? (
                   <div style={{ padding: "32px", textAlign: "center", color: "var(--muted)" }}>
                     <RefreshCw size={20} className="animate-spin" style={{ margin: "0 auto 8px" }} />
                     <div>Loading student logins...</div>
@@ -1649,10 +1964,18 @@ export default function StudentPortalAccessAdminPage() {
                               </td>
                               <td style={{ padding: "10px 14px" }}>
                                 {c.lastLoginAt ? (
-                                  <div style={{ display: "flex", flexDirection: "column", gap: "2px" }}>
-                                    <span className="status-badge success" style={{ display: "inline-flex", alignItems: "center", gap: "4px", width: "fit-content", fontSize: "0.76rem" }}>
-                                      <CheckCircle2 size={12} /> Logged In {c.loginCount > 1 ? `(${c.loginCount}x)` : ''}
-                                    </span>
+                                  <div style={{ display: "flex", flexDirection: "column", gap: "3px" }}>
+                                    <button
+                                      type="button"
+                                      onClick={() => openStudentLogsModal(c)}
+                                      className="status-badge success"
+                                      style={{ display: "inline-flex", alignItems: "center", gap: "5px", width: "fit-content", fontSize: "0.76rem", cursor: "pointer", border: "1px solid #a7f3d0" }}
+                                      title="Click to view and download all recorded login logs for this student"
+                                    >
+                                      <CheckCircle2 size={12} />
+                                      <span>Logged In {c.loginCount > 1 ? `(${c.loginCount}x)` : ""}</span>
+                                      <History size={11} style={{ opacity: 0.75 }} />
+                                    </button>
                                     <span style={{ fontSize: "0.71rem", color: "var(--muted)", whiteSpace: "nowrap" }}>
                                       {new Intl.DateTimeFormat('en-IN', {
                                         timeZone: 'Asia/Kolkata',
@@ -1745,6 +2068,124 @@ export default function StudentPortalAccessAdminPage() {
           </div>
         )}
       </main>
+
+      {studentLogsModalCred && (
+        <div
+          style={{
+            position: "fixed",
+            inset: 0,
+            background: "rgba(15, 23, 42, 0.55)",
+            zIndex: 1000,
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "center",
+            padding: "16px",
+          }}
+          onClick={() => setStudentLogsModalCred(null)}
+        >
+          <div
+            style={{
+              background: "var(--surface)",
+              borderRadius: "12px",
+              width: "100%",
+              maxWidth: "760px",
+              maxHeight: "86vh",
+              display: "flex",
+              flexDirection: "column",
+              boxShadow: "0 20px 25px -5px rgba(0, 0, 0, 0.25)",
+              overflow: "hidden",
+            }}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div
+              style={{
+                padding: "16px 20px",
+                borderBottom: "1px solid var(--surface-border)",
+                display: "flex",
+                justifyContent: "space-between",
+                alignItems: "center",
+                gap: "12px",
+              }}
+            >
+              <div>
+                <h3 style={{ margin: 0, fontSize: "1.05rem", fontWeight: 700, display: "flex", alignItems: "center", gap: "8px" }}>
+                  <History size={18} color="var(--primary)" />
+                  <span>
+                    Login History — {studentLogsModalCred.student?.name || studentLogsModalCred.studentName || studentLogsModalCred.portalUsername}
+                  </span>
+                </h3>
+                <div style={{ fontSize: "0.8rem", color: "var(--muted)", marginTop: "3px" }}>
+                  Roll No: <strong>{studentLogsModalCred.portalUsername}</strong> &bull; Enrollment No: <strong>{studentLogsModalCred.enrollmentNo}</strong>
+                </div>
+              </div>
+              <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
+                <a
+                  href={buildLogsCsvUrl(studentLogsModalCred.id)}
+                  download
+                  className="btn btn-primary"
+                  style={{ textDecoration: "none", display: "inline-flex", alignItems: "center", gap: "6px", padding: "6px 12px", fontSize: "0.8rem" }}
+                >
+                  <Download size={14} /> Download CSV
+                </a>
+                <button
+                  type="button"
+                  onClick={() => setStudentLogsModalCred(null)}
+                  style={{ background: "none", border: "none", cursor: "pointer", color: "var(--muted)", padding: "4px" }}
+                  aria-label="Close modal"
+                >
+                  <X size={18} />
+                </button>
+              </div>
+            </div>
+
+            <div style={{ overflowY: "auto", padding: 0, flex: 1 }}>
+              {loadingStudentModalLogs ? (
+                <div style={{ padding: "32px", textAlign: "center", color: "var(--muted)" }}>
+                  <RefreshCw size={18} className="animate-spin" style={{ margin: "0 auto 8px" }} />
+                  <div>Loading student login history...</div>
+                </div>
+              ) : studentModalLogs.length === 0 ? (
+                <div style={{ padding: "32px 24px", textAlign: "center", color: "var(--muted)", fontSize: "0.88rem" }}>
+                  No timestamped login entries recorded yet for this student after detailed logging was enabled.
+                </div>
+              ) : (
+                <table className="data-table">
+                  <thead>
+                    <tr>
+                      <th style={{ padding: "10px 14px", width: "44px" }}>#</th>
+                      <th style={{ padding: "10px 14px" }}>Logged In At (IST)</th>
+                      <th style={{ padding: "10px 14px" }}>Semester / Sec</th>
+                      <th style={{ padding: "10px 14px" }}>IP Address</th>
+                      <th style={{ padding: "10px 14px" }}>Device / Browser</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {studentModalLogs.map((log, idx) => (
+                      <tr key={log.id}>
+                        <td style={{ padding: "10px 14px", color: "var(--muted)", fontSize: "0.8rem" }}>{idx + 1}</td>
+                        <td style={{ padding: "10px 14px", fontWeight: 600, fontSize: "0.84rem", whiteSpace: "nowrap" }}>
+                          {formatIstTime(log.loggedInAt)}
+                        </td>
+                        <td style={{ padding: "10px 14px", fontSize: "0.82rem", color: "var(--muted)" }}>
+                          {[log.stream, log.semester ? `Sem ${log.semester}` : null, log.section ? `Sec ${log.section}` : null]
+                            .filter(Boolean)
+                            .join(" • ") || "—"}
+                        </td>
+                        <td style={{ padding: "10px 14px", fontFamily: "monospace", fontSize: "0.8rem", color: "var(--muted)" }}>
+                          {log.ipAddress || "—"}
+                        </td>
+                        <td style={{ padding: "10px 14px", fontSize: "0.82rem", color: "var(--muted)" }} title={log.userAgent || ""}>
+                          {formatDeviceSummary(log.userAgent)}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

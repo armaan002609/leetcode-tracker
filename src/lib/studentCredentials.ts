@@ -55,6 +55,59 @@ export async function ensureStudentCredentialTable(): Promise<void> {
     `);
 
     await prisma.$executeRawUnsafe(`
+      CREATE INDEX IF NOT EXISTS "StudentCredential_lastLoginAt_idx"
+      ON "StudentCredential"("lastLoginAt");
+    `);
+
+    await prisma.$executeRawUnsafe(`
+      CREATE TABLE IF NOT EXISTS "StudentLoginLog" (
+        "id" TEXT NOT NULL,
+        "credentialId" TEXT NOT NULL,
+        "portalUsername" TEXT NOT NULL,
+        "enrollmentNo" TEXT NOT NULL,
+        "studentName" TEXT,
+        "stream" TEXT,
+        "semester" TEXT,
+        "section" TEXT,
+        "labBatch" TEXT,
+        "studentId" TEXT,
+        "ipAddress" TEXT,
+        "userAgent" TEXT,
+        "loggedInAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        CONSTRAINT "StudentLoginLog_pkey" PRIMARY KEY ("id")
+      );
+    `);
+
+    await prisma.$executeRawUnsafe(`
+      CREATE INDEX IF NOT EXISTS "StudentLoginLog_credentialId_loggedInAt_idx"
+      ON "StudentLoginLog"("credentialId", "loggedInAt");
+    `);
+
+    await prisma.$executeRawUnsafe(`
+      CREATE INDEX IF NOT EXISTS "StudentLoginLog_loggedInAt_idx"
+      ON "StudentLoginLog"("loggedInAt");
+    `);
+
+    await prisma.$executeRawUnsafe(`
+      CREATE INDEX IF NOT EXISTS "StudentLoginLog_portalUsername_idx"
+      ON "StudentLoginLog"("portalUsername");
+    `);
+
+    await prisma.$executeRawUnsafe(`
+      DO $$
+      BEGIN
+        IF NOT EXISTS (
+          SELECT 1 FROM pg_constraint WHERE conname = 'StudentLoginLog_credentialId_fkey'
+        ) THEN
+          ALTER TABLE "StudentLoginLog"
+          ADD CONSTRAINT "StudentLoginLog_credentialId_fkey"
+          FOREIGN KEY ("credentialId") REFERENCES "StudentCredential"("id")
+          ON DELETE CASCADE ON UPDATE CASCADE;
+        END IF;
+      END $$;
+    `);
+
+    await prisma.$executeRawUnsafe(`
       DO $$
       BEGIN
         IF NOT EXISTS (

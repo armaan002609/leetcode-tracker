@@ -1,6 +1,24 @@
 import { NextAuthOptions } from "next-auth";
 import CredentialsProvider from "next-auth/providers/credentials";
 
+function extractHeaderValue(headers: unknown, name: string): string | null {
+  if (!headers) return null;
+  if (typeof (headers as any).get === 'function') {
+    const val = (headers as any).get(name);
+    return typeof val === 'string' ? val : null;
+  }
+  if (typeof headers === 'object') {
+    const lower = name.toLowerCase();
+    for (const [k, v] of Object.entries(headers as Record<string, unknown>)) {
+      if (k.toLowerCase() === lower) {
+        if (typeof v === 'string') return v;
+        if (Array.isArray(v) && typeof v[0] === 'string') return v[0];
+      }
+    }
+  }
+  return null;
+}
+
 export const authOptions: NextAuthOptions = {
   secret: process.env.NEXTAUTH_SECRET,
   providers: [
@@ -10,7 +28,7 @@ export const authOptions: NextAuthOptions = {
         username: { label: "Username", type: "text", placeholder: "admin" },
         password: { label: "Password", type: "password" }
       },
-      async authorize(credentials) {
+      async authorize(credentials, req) {
         if (!credentials?.username || !credentials?.password) {
           return null;
         }
@@ -69,6 +87,9 @@ export const authOptions: NextAuthOptions = {
                 select: {
                   id: true,
                   name: true,
+                  branch: true,
+                  semester: true,
+                  section: true,
                 },
               },
             },
@@ -90,15 +111,45 @@ export const authOptions: NextAuthOptions = {
               }
             }
 
-            // Record successful student portal login timestamp and counter
-            prisma.studentCredential.update({
-              where: { id: studentCred.id },
-              data: {
-                lastLoginAt: new Date(),
-                loginCount: { increment: 1 },
-                ...(resolvedStudentId && !studentCred.studentId ? { studentId: resolvedStudentId } : {})
-              },
-            }).catch(() => {});
+            const forwardedFor = extractHeaderValue(req?.headers, "x-forwarded-for");
+            const realIp = extractHeaderValue(req?.headers, "x-real-ip");
+            const rawIp = (forwardedFor ? forwardedFor.split(",")[0] : realIp)?.trim() || null;
+            const ipAddress = rawIp ? rawIp.slice(0, 64) : null;
+            const rawUa = extractHeaderValue(req?.headers, "user-agent")?.trim() || null;
+            const userAgent = rawUa ? rawUa.slice(0, 256) : null;
+            const now = new Date();
+
+            // Persist student login counter, timestamp, and historical audit log reliably
+            try {
+              await Promise.all([
+                prisma.studentCredential.update({
+                  where: { id: studentCred.id },
+                  data: {
+                    lastLoginAt: now,
+                    loginCount: { increment: 1 },
+                    ...(resolvedStudentId && !studentCred.studentId ? { studentId: resolvedStudentId } : {})
+                  },
+                }),
+                prisma.studentLoginLog.create({
+                  data: {
+                    credentialId: studentCred.id,
+                    portalUsername: studentCred.portalUsername,
+                    enrollmentNo: studentCred.enrollmentNo,
+                    studentName: studentCred.student?.name || studentCred.studentName || null,
+                    stream: studentCred.student?.branch || studentCred.stream || null,
+                    semester: studentCred.student?.semester || studentCred.semester || null,
+                    section: studentCred.student?.section || studentCred.section || null,
+                    labBatch: studentCred.labBatch || null,
+                    studentId: resolvedStudentId || null,
+                    ipAddress,
+                    userAgent,
+                    loggedInAt: now,
+                  },
+                }),
+              ]);
+            } catch (logErr) {
+              console.error("Non-fatal error recording student login log:", logErr);
+            }
 
             return {
               id: studentCred.id,
