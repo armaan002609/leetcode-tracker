@@ -23,7 +23,7 @@ import {
 } from "lucide-react";
 import Link from "next/link";
 import SemesterTabStrip, { SemesterTabOption } from "@/components/SemesterTabStrip";
-import { STANDARD_SEMESTERS, buildSemesterRangeTabs, formatSemesterTabLabel, isSameSemester, compareSemestersAsc } from "@/lib/semester";
+import { STANDARD_SEMESTERS, collectUniqueSemesters, formatSemesterTabLabel, isSameSemester, compareSemestersAsc } from "@/lib/semester";
 import { useSession } from "next-auth/react";
 import { useRouter } from "next/navigation";
 
@@ -78,6 +78,7 @@ export default function AssignmentsPage() {
   } | null>(null);
 
   const [availableBranches, setAvailableBranches] = useState<string[]>([]);
+  const [availableStudentSemesters, setAvailableStudentSemesters] = useState<string[]>([]);
 
   const [lookupRollNumber, setLookupRollNumber] = useState("");
   const [lookupStudent, setLookupStudent] = useState<any>(null);
@@ -117,8 +118,23 @@ export default function AssignmentsPage() {
     } else if (status === "authenticated") {
       fetchAssignments();
       fetchBranches();
+      fetchStudentSemesters();
     }
   }, [status, router, userRole]);
+
+  const fetchStudentSemesters = async () => {
+    try {
+      const res = await fetch("/api/admin/promote-semester");
+      if (res.ok) {
+        const data = await res.json();
+        if (Array.isArray(data?.availableSemesters)) {
+          setAvailableStudentSemesters(data.availableSemesters);
+        }
+      }
+    } catch (e) {
+      console.error(e);
+    }
+  };
 
   const fetchBranches = async () => {
     try {
@@ -379,19 +395,29 @@ export default function AssignmentsPage() {
     }
   };
 
-  const adminSemesterTabs = useMemo<SemesterTabOption[]>(() => {
-    const existingSems = assignments.flatMap((a: any) => [
+  const existingSemestersList = useMemo(() => {
+    const fromAssignments = assignments.flatMap((a: any) => [
       ...(a.targetSemester ? [a.targetSemester] : []),
       ...(Array.isArray(a.semesters) ? a.semesters : []),
     ]);
-    const range = buildSemesterRangeTabs(null, existingSems, 8);
+    return collectUniqueSemesters(availableStudentSemesters, fromAssignments);
+  }, [availableStudentSemesters, assignments]);
+
+  const targetSemesterOptions = useMemo(() => {
+    if (availableStudentSemesters.length > 0) {
+      return collectUniqueSemesters(availableStudentSemesters, existingSemestersList);
+    }
+    return [...STANDARD_SEMESTERS];
+  }, [availableStudentSemesters, existingSemestersList]);
+
+  const adminSemesterTabs = useMemo<SemesterTabOption[]>(() => {
     const tabs: SemesterTabOption[] = [
       {
         value: "all",
         label: "ALL",
         count: assignments.length > 0 ? assignments.length : undefined,
       },
-      ...range.map((sem) => {
+      ...existingSemestersList.map((sem) => {
         const count = assignments.filter((a: any) => {
           const matchesTarget = a.targetSemester && isSameSemester(a.targetSemester, sem);
           const matchesStudents = Array.isArray(a.semesters) && a.semesters.some((s: string) => isSameSemester(s, sem));
@@ -404,7 +430,7 @@ export default function AssignmentsPage() {
       }),
     ];
     return tabs;
-  }, [assignments]);
+  }, [assignments, existingSemestersList]);
 
   const filteredAssignments = assignments.filter(a => {
     if (searchQuery) {
@@ -577,7 +603,7 @@ export default function AssignmentsPage() {
                         style={{ width: '100%', padding: '10px', borderRadius: '8px', border: '1px solid var(--surface-border)', backgroundColor: 'var(--background)' }}
                       >
                         <option value="">All Semesters</option>
-                        {STANDARD_SEMESTERS.map(sem => (
+                        {targetSemesterOptions.map(sem => (
                           <option key={sem} value={sem}>Sem {sem}</option>
                         ))}
                       </select>
@@ -1515,7 +1541,7 @@ export default function AssignmentsPage() {
                     style={{ width: '100%', padding: '10px', borderRadius: '8px', border: '1px solid var(--surface-border)', backgroundColor: 'var(--background)' }}
                   >
                     <option value="">All Semesters</option>
-                    {STANDARD_SEMESTERS.map(sem => (
+                    {collectUniqueSemesters(targetSemesterOptions, editTargetSemester).map(sem => (
                       <option key={sem} value={sem}>Sem {sem}</option>
                     ))}
                   </select>

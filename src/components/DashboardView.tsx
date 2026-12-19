@@ -14,7 +14,7 @@ import { useSession, signOut } from "next-auth/react";
 import { useRouter } from "next/navigation";
 import DashboardCharts from "@/components/DashboardCharts";
 import SemesterTabStrip, { SemesterTabOption } from "@/components/SemesterTabStrip";
-import { buildSemesterRangeTabs, compareSemestersDesc, formatSemesterTabLabel, isSameSemester, normalizeSemester } from "@/lib/semester";
+import { collectUniqueSemesters, compareSemestersDesc, formatSemesterTabLabel, isSameSemester, normalizeSemester } from "@/lib/semester";
 
 const StatusIcon = ({ status }: { status: string }) => {
   switch (status) {
@@ -542,8 +542,8 @@ export default function DashboardView({ isDemo = false }: { isDemo?: boolean }) 
   }, [assignedQuestions, modalStudentCurrentSem]);
 
   const modalSemesterTabs = useMemo<SemesterTabOption[]>(() => {
-    const range = buildSemesterRangeTabs(modalStudentCurrentSem, modalAvailableSemesters, 1);
-    const tabs: SemesterTabOption[] = range.map((sem) => {
+    const existing = collectUniqueSemesters(modalStudentCurrentSem, modalAvailableSemesters);
+    const tabs: SemesterTabOption[] = existing.map((sem) => {
       const isCurr = Boolean(modalStudentCurrentSem && isSameSemester(sem, modalStudentCurrentSem));
       const count = assignedQuestions.filter((qa: any) => {
         const qaSem = normalizeSemester(qa.semester || qa.assignment?.targetSemester);
@@ -556,7 +556,7 @@ export default function DashboardView({ isDemo = false }: { isDemo?: boolean }) 
         count: count > 0 ? count : undefined,
       };
     });
-    if (assignedQuestions.length > 0) {
+    if (tabs.length > 1 || (tabs.length === 0 && assignedQuestions.length > 0)) {
       tabs.push({
         value: "all",
         label: "ALL",

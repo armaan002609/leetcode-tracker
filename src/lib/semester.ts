@@ -127,6 +127,26 @@ export function compareSemestersAsc(a: string, b: string): number {
 }
 
 /**
+ * Collects unique, normalized semesters that actually exist across the given inputs,
+ * sorted in ascending order without adding empty intermediate semesters.
+ */
+export function collectUniqueSemesters(
+  ...sources: Array<string | null | undefined | ReadonlyArray<string | null | undefined>>
+): string[] {
+  const set = new Set<string>();
+  for (const src of sources) {
+    const items = Array.isArray(src) ? src : [src];
+    for (const item of items) {
+      const norm = normalizeSemester(item);
+      if (norm && norm.toLowerCase() !== 'unassigned') {
+        set.add(norm);
+      }
+    }
+  }
+  return Array.from(set).sort(compareSemestersAsc);
+}
+
+/**
  * Formats a semester identifier for compact ERP-style tabs, e.g. "5th" -> "SEM 5".
  */
 export function formatSemesterTabLabel(sem: string): string {
