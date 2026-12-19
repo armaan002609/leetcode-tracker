@@ -38,21 +38,26 @@ export async function GET(req: Request) {
       
       // Scrape Profile Stats
       const result = await scrapeProfile(student.url);
-      
-      // Update basic student stats
+      const isHealthyStat = result.status === 'success' || result.status === 'partial_success';
+
+      // Preserve existing valid solved counts during transient failures
+      const updateData: any = {
+        status: result.status,
+        lastScrapedAt: new Date(),
+      };
+      if (isHealthyStat) {
+        if (result.solved_today !== null) updateData.solvedToday = result.solved_today;
+        if (result.total_solved !== null) updateData.totalSolved = result.total_solved;
+        if (result.easy_solved !== null) updateData.easySolved = result.easy_solved;
+        if (result.medium_solved !== null) updateData.mediumSolved = result.medium_solved;
+        if (result.hard_solved !== null) updateData.hardSolved = result.hard_solved;
+        if (result.global_rank !== null) updateData.globalRank = result.global_rank;
+        if (result.badges !== null) updateData.badges = result.badges;
+      }
+
       await prisma.student.update({
         where: { id: student.id },
-        data: {
-          status: result.status,
-          solvedToday: result.solved_today,
-          totalSolved: result.total_solved,
-          easySolved: result.easy_solved,
-          mediumSolved: result.medium_solved,
-          hardSolved: result.hard_solved,
-          globalRank: result.global_rank,
-          badges: result.badges,
-          lastScrapedAt: new Date(),
-        }
+        data: updateData,
       });
 
       const rawPendingAssignments = await prisma.studentAssignment.findMany({
@@ -74,7 +79,7 @@ export async function GET(req: Request) {
         return true;
       });
 
-      if (username) {
+      if (username && isHealthyStat) {
         // Always fetch and save recent submissions for the dashboard UI
         const recentSubmissions = await fetchRecentAcSubmissions(username, 50);
         
@@ -109,7 +114,9 @@ export async function GET(req: Request) {
         }
       }
 
-      successCount++;
+      if (isHealthyStat) {
+        successCount++;
+      }
     }
 
     return NextResponse.json({ message: `Cron job completed. Refreshed ${successCount} profiles.` });

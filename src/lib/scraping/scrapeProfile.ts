@@ -116,6 +116,7 @@ export async function scrapeProfile(url: string, controller?: AbortController): 
     const data = await response.json();
 
     let responseData = data;
+    let userCalendarBlocked = false;
     
     // If there are permission errors, strip the offending fields and retry
     if (data.errors && data.errors.some((e: any) => e.message?.toLowerCase().includes('permission'))) {
@@ -123,14 +124,15 @@ export async function scrapeProfile(url: string, controller?: AbortController): 
       
       for (const err of data.errors) {
         if (err.message?.toLowerCase().includes('permission')) {
-          const field = err.path?.[err.path.length - 1];
-          if (field === 'userCalendar') {
+          const pathParts: string[] = Array.isArray(err.path) ? err.path.map(String) : [];
+          if (pathParts.includes('userCalendar')) {
+            userCalendarBlocked = true;
             retryQuery = retryQuery.replace(/userCalendar\s*\{\s*submissionCalendar\s*\}/g, '');
-          } else if (field === 'submitStats') {
+          } else if (pathParts.includes('submitStats')) {
             retryQuery = retryQuery.replace(/submitStats\s*\{\s*acSubmissionNum\s*\{\s*difficulty\s*count\s*\}\s*\}/g, '');
-          } else if (field === 'badges') {
+          } else if (pathParts.includes('badges')) {
             retryQuery = retryQuery.replace(/badges\s*\{\s*id\s*name\s*\}/g, '');
-          } else if (field === 'profile') {
+          } else if (pathParts.includes('profile') || pathParts.includes('ranking')) {
             retryQuery = retryQuery.replace(/profile\s*\{\s*ranking\s*\}/g, '');
           }
         }
@@ -155,8 +157,8 @@ export async function scrapeProfile(url: string, controller?: AbortController): 
       }
     }
 
-    if (responseData.errors && responseData.errors.length > 0) {
-      // Check if user doesn't exist or is still failing
+    if (responseData.errors && responseData.errors.length > 0 && !responseData.data?.matchedUser) {
+      // Check if user doesn't exist or query failed without returning matchedUser data
       const errorMsg = responseData.errors[0].message || '';
       if (errorMsg.includes('not found')) {
         return { status: 'not_found', solved_today: null, total_solved: null, easy_solved: null, medium_solved: null, hard_solved: null, global_rank: null, badges: null };
@@ -174,10 +176,10 @@ export async function scrapeProfile(url: string, controller?: AbortController): 
     const global_rank = matchedUser.profile?.ranking ?? null;
     const badges = matchedUser.badges ? matchedUser.badges.length : 0;
     
-    let total_solved = null;
-    let easy_solved = null;
-    let medium_solved = null;
-    let hard_solved = null;
+    let total_solved: number | null = null;
+    let easy_solved: number | null = null;
+    let medium_solved: number | null = null;
+    let hard_solved: number | null = null;
     if (matchedUser.submitStats?.acSubmissionNum) {
       const allStats = matchedUser.submitStats.acSubmissionNum.find((s: any) => s.difficulty === 'All');
       const easyStats = matchedUser.submitStats.acSubmissionNum.find((s: any) => s.difficulty === 'Easy');
@@ -188,19 +190,37 @@ export async function scrapeProfile(url: string, controller?: AbortController): 
       if (easyStats) easy_solved = easyStats.count;
       if (mediumStats) medium_solved = mediumStats.count;
       if (hardStats) hard_solved = hardStats.count;
+      if (total_solved === null && easy_solved !== null && medium_solved !== null && hard_solved !== null) {
+        total_solved = easy_solved + medium_solved + hard_solved;
+      }
     }
     
-    let solved_today = null;
-    if (calendar && calendar.submissionCalendar) {
-      solved_today = getSolvesToday(calendar.submissionCalendar);
+    let solved_today: number | null = null;
+    if (calendar && typeof calendar.submissionCalendar === 'string') {
+      solved_today = calendar.submissionCalendar.trim()
+        ? getSolvesToday(calendar.submissionCalendar)
+        : 0;
+    } else if (!userCalendarBlocked && total_solved !== null) {
+      // LeetCode may return an empty/null userCalendar for accounts without recent calendar entries
+      solved_today = 0;
     }
 
-    // If any field is missing but overall query succeeded, mark as partial
+    const hasCompleteSolveStats =
+      total_solved !== null &&
+      easy_solved !== null &&
+      medium_solved !== null &&
+      hard_solved !== null;
+    const hasAnyStats =
+      hasCompleteSolveStats ||
+      total_solved !== null ||
+      solved_today !== null ||
+      global_rank !== null;
+
+    // Missing optional profile.ranking should not mark full problem stats as partial
     let status: ScrapeStatus = 'success';
-    if (global_rank === null && solved_today === null && total_solved === null) {
-      // If we got matchedUser but no stats, might be a private profile
+    if (!hasAnyStats) {
       status = 'private_profile';
-    } else if (global_rank === null || solved_today === null || total_solved === null) {
+    } else if (!hasCompleteSolveStats || solved_today === null) {
       status = 'partial_success';
     }
 
