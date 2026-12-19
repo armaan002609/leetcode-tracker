@@ -147,6 +147,23 @@ export function collectUniqueSemesters(
 }
 
 /**
+ * Places `currentSem` first, followed by archived semesters in descending order.
+ */
+export function sortSemestersCurrentFirst(
+  semesters: ReadonlyArray<string>,
+  currentSem?: string | null
+): string[] {
+  const normCurrent = normalizeSemester(currentSem);
+  return [...semesters].sort((a, b) => {
+    const aIsCurr = Boolean(normCurrent && isSameSemester(a, normCurrent));
+    const bIsCurr = Boolean(normCurrent && isSameSemester(b, normCurrent));
+    if (aIsCurr && !bIsCurr) return -1;
+    if (!aIsCurr && bIsCurr) return 1;
+    return compareSemestersDesc(a, b);
+  });
+}
+
+/**
  * Formats a semester identifier for compact ERP-style tabs, e.g. "5th" -> "SEM 5".
  */
 export function formatSemesterTabLabel(sem: string): string {

@@ -14,7 +14,7 @@ import { useSession, signOut } from "next-auth/react";
 import { useRouter } from "next/navigation";
 import DashboardCharts from "@/components/DashboardCharts";
 import SemesterTabStrip, { SemesterTabOption } from "@/components/SemesterTabStrip";
-import { collectUniqueSemesters, compareSemestersDesc, formatSemesterTabLabel, isSameSemester, normalizeSemester } from "@/lib/semester";
+import { collectUniqueSemesters, compareSemestersDesc, formatSemesterTabLabel, isSameSemester, normalizeSemester, sortSemestersCurrentFirst } from "@/lib/semester";
 
 const StatusIcon = ({ status }: { status: string }) => {
   switch (status) {
@@ -543,7 +543,8 @@ export default function DashboardView({ isDemo = false }: { isDemo?: boolean }) 
 
   const modalSemesterTabs = useMemo<SemesterTabOption[]>(() => {
     const existing = collectUniqueSemesters(modalStudentCurrentSem, modalAvailableSemesters);
-    const tabs: SemesterTabOption[] = existing.map((sem) => {
+    const ordered = sortSemestersCurrentFirst(existing, modalStudentCurrentSem);
+    const tabs: SemesterTabOption[] = ordered.map((sem) => {
       const isCurr = Boolean(modalStudentCurrentSem && isSameSemester(sem, modalStudentCurrentSem));
       const count = assignedQuestions.filter((qa: any) => {
         const qaSem = normalizeSemester(qa.semester || qa.assignment?.targetSemester);

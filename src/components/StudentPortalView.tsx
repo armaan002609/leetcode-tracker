@@ -19,7 +19,7 @@ import { useRouter } from "next/navigation";
 
 import Link from "next/link";
 import SemesterTabStrip, { SemesterTabOption } from "@/components/SemesterTabStrip";
-import { collectUniqueSemesters, formatSemesterTabLabel, isSameSemester, normalizeSemester } from "@/lib/semester";
+import { collectUniqueSemesters, formatSemesterTabLabel, isSameSemester, normalizeSemester, sortSemestersCurrentFirst } from "@/lib/semester";
 
 interface StudentAssignmentItem {
   id: string;
@@ -160,7 +160,8 @@ export default function StudentPortalView({ isDemo = false }: { isDemo?: boolean
         },
       ];
     }
-    return existing.map((sem) => {
+    const ordered = sortSemestersCurrentFirst(existing, currentSemNorm);
+    return ordered.map((sem) => {
       const isCurr = Boolean(currentSemNorm && isSameSemester(sem, currentSemNorm));
       const histBucket = semesterHistory.find((h) => isSameSemester(h.semester, sem));
       const count = isCurr ? currentAssignments.length : (histBucket?.total ?? 0);
